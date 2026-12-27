@@ -78,7 +78,7 @@ pub fn find(
             CosmicError::new("LIB_CLASS_NOT_FOUND", format!("类不在索引：{trimmed}"))
                 .with_details(details)
                 .with_hint(
-                    "运行 `cosmic-dev-helper lib init` 或 `cosmic-dev-helper lib sync` 后重试。",
+                    "运行 `cosmic-dev-tool lib init` 或 `cosmic-dev-tool lib sync` 后重试。",
                 ),
         );
     }

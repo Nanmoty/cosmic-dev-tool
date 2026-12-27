@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::header::CONTENT_TYPE;
 pub use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
@@ -10,7 +11,7 @@ use crate::error::{CosmicError, excerpt_bytes};
 use crate::fsutil::strip_utf8_bom;
 
 /// 固定 User-Agent。
-pub const USER_AGENT: &str = concat!("cosmic-dev-helper-tool/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("cosmic-dev-tool/", env!("CARGO_PKG_VERSION"));
 
 /// 轻量 HTTP 响应。
 pub struct HttpResponse {
@@ -97,6 +98,32 @@ impl HttpClient {
         self.execute(request, endpoint)
     }
 
+    /// POST `application/x-www-form-urlencoded` 请求。
+    pub fn post_form(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        endpoint: &str,
+    ) -> Result<HttpResponse, CosmicError> {
+        let mut body = String::new();
+        for (index, (name, value)) in form.iter().enumerate() {
+            if index > 0 {
+                body.push('&');
+            }
+            body.push_str(&form_encode(name));
+            body.push('=');
+            body.push_str(&form_encode(value));
+        }
+        let request = self
+            .client
+            .post(url)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(body);
+        let request = apply_headers(request, headers, endpoint)?;
+        self.execute(request, endpoint)
+    }
+
     fn execute(
         &self,
         request: RequestBuilder,
@@ -133,6 +160,25 @@ pub fn build_url(domain: &str, path: &str, pairs: &[(&str, &str)]) -> Result<Str
         }
     }
     Ok(url.to_string())
+}
+
+fn form_encode(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push(HEX[(other >> 4) as usize] as char);
+                out.push(HEX[(other & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
 }
 
 fn apply_headers(

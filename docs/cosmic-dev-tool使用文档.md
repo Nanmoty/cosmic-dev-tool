@@ -1,9 +1,10 @@
-# cosmic-dev-helper 使用文档
+# cosmic-dev-tool 使用文档
 
 金蝶云苍穹开发辅助工具（Windows x64 命令行）。
 
 覆盖能力：环境配置与验证、工作区绑定、远程/本地元数据获取（统一 JSON 文档）、
-只读 SQL 查询与预置查询、Lib（JAR）索引检索与源码获取（sources.jar / CFR 反编译）。
+只读 SQL 查询与预置查询、Lib（JAR）索引检索与源码获取（sources.jar / CFR 反编译）、
+Monitor Eye 日志登录、查询与结构化分析。
 
 > **平台限制**：仅支持 Windows 10/11 x64。不提供 Linux/macOS 支持。
 
@@ -16,7 +17,7 @@
 | 操作系统 | Windows 10/11 x64 |
 | 网络 | 可访问目标苍穹环境（`/ierp` 域名） |
 | Java（可选） | 需反编译（CFR）时要求 `java` 可用；仅 `lib find` / sources.jar 不需要 |
-| CFR（可选） | 已内嵌于 `cosmic-dev-helper.exe`（CFR 0.152）；也可在 `config.json` 用 `cfrJar` 指向外部 CFR 覆盖 |
+| CFR（可选） | 已内嵌于 `cosmic-dev-tool.exe`（CFR 0.152）；也可在 `config.json` 用 `cfrJar` 指向外部 CFR 覆盖 |
 
 `lib source` 在无缓存且无 sources.jar 时会把内置 CFR 解压到临时目录执行反编译；
 未配置 `cfrJar` 时不需要单独分发 `cfr.jar`。不配置外部 `cfrJar` 且 `javaPath`
@@ -29,26 +30,26 @@
 发布包仅包含以下文件：
 
 ```
-cosmic-dev-helper/
-├── cosmic-dev-helper.exe
-├── cosmic-dev-helper使用文档.md
+cosmic-dev-tool/
+├── cosmic-dev-tool.exe
+├── cosmic-dev-tool使用文档.md
 ├── LICENSE
 └── THIRD-PARTY-NOTICES.md
 ```
 
-- `config/` 不随发布包分发，由 `cosmic-dev-helper env init` 在工具目录生成；
+- `config/` 不随发布包分发，由 `cosmic-dev-tool env init` 在工具目录生成；
   也可从源码仓库复制对应的 `*.example.json` 模板并填写实际值。
-- `db/` 不随发布包分发，由 `cosmic-dev-helper lib init` 按环境创建 `db/{env_id}-lib.db`。
+- `db/` 不随发布包分发，由 `cosmic-dev-tool lib init` 按环境创建 `db/{env_id}-lib.db`。
 
 首次使用时执行初始化生成配置并填写：
 
 ```powershell
-cosmic-dev-helper env init
+cosmic-dev-tool env init
 ```
 
-以下命令示例使用 `cosmic-dev-helper` 表示 `.\cosmic-dev-helper.exe`；若工具目录已加入 PATH 可直接写 `cosmic-dev-helper`。
+以下命令示例使用 `cosmic-dev-tool` 表示 `.\cosmic-dev-tool.exe`；若工具目录已加入 PATH 可直接写 `cosmic-dev-tool`。
 
-**工具目录解析顺序**：环境变量 `COSMIC_HOME` → 从 `cosmic-dev-helper.exe` 所在目录向上
+**工具目录解析顺序**：环境变量 `COSMIC_HOME` → 从 `cosmic-dev-tool.exe` 所在目录向上
 查找含 `config/config.json` 的目录 → 可执行文件目录。
 
 运行期会在工具目录下自动创建（已在 .gitignore 中忽略）：
@@ -58,6 +59,8 @@ cosmic-dev-helper env init
 | `config/` | 全局与环境配置（由 `env init` 生成） |
 | `logs/cosmic.log` | 日志（10MB 轮转，保留 5 份） |
 | `db/{env_id}-lib.db` | Lib 索引 SQLite 数据库（按环境隔离，由 `lib init` 生成） |
+| `db/monitor-session-{env_id}-{userHash}.json` | Monitor Eye 会话缓存（按环境与用户隔离，30 分钟 TTL） |
+| `db/monitor-captcha-{env_id}.jpg` | 服务端启用验证码时保存的验证码图片（可用 `--captcha-image` 覆盖） |
 
 ---
 
@@ -105,6 +108,8 @@ cosmic-dev-helper env init
     "sql_api_url": "/kapi/v2/demo/demo_devportal_ext/AI-Tool",
     "tenantid": "demo-ierp",
     "accountId": "<accountId>",
+    "monitor_user": "<Monitor Eye 登录用户>",
+    "monitor_password": "<Monitor Eye 登录密码>",
     "lib_dir": "D:/Kingdee/Projects/demo/mservice-cosmic/lib"
   }
 ]
@@ -119,7 +124,12 @@ cosmic-dev-helper env init
 | `user` / `appId` / `appSecret` | 否 | 环境级覆盖全局凭据 |
 | `tenantid` | 是 | 租户 id |
 | `accountId` | 是 | 账套 id |
+| `monitor_user` | 否 | Monitor Eye 登录用户；仅 `monitor` 命令需要，与苍穹应用 `user` 相互独立 |
+| `monitor_password` | 否 | Monitor Eye 登录密码；仅 `monitor` 命令需要，`env list`/`env show` 默认隐藏 |
 | `lib_dir` | 否 | JAR 根目录（绝对路径，支持 `/` 分隔） |
+
+Monitor Eye 服务地址由 `domain` 自动拼接 `/monitor/eye`；`domain` 已包含该后缀时不会重复拼接。
+`monitor` 命令只读取环境中的 Monitor Eye 字段，不要求配置苍穹应用 `appSecret`。
 
 ### 3.3 `config/workspaces-registry.json`（可选）
 
@@ -155,6 +165,7 @@ cosmic-dev-helper env init
 | `COSMIC_ENV` | 指定环境 id |
 | `COSMIC_WORKSPACE` | 指定工作区路径 |
 | `COSMIC_APP_SECRET` | `env add` 未传密钥参数时提供应用密钥 |
+| `COSMIC_MONITOR_PASSWORD` | `env add` 未传密码参数时提供 Monitor Eye 密码 |
 | `COSMIC_LOG_LEVEL` | 日志级别（`error`/`warn`/`info`/`debug`） |
 
 ---
@@ -174,7 +185,7 @@ cosmic-dev-helper env init
     "command": "env.test",
     "requestId": "01J...",
     "durationMs": 123,
-    "toolVersion": "0.2.0",
+    "toolVersion": "0.3.0",
     "env": "demo_uat"
   }
 }
@@ -196,7 +207,7 @@ cosmic-dev-helper env init
     "command": "sql.query",
     "requestId": "01J...",
     "durationMs": 3,
-    "toolVersion": "0.2.0",
+    "toolVersion": "0.3.0",
     "env": null
   }
 }
@@ -280,7 +291,7 @@ stderr 不输出源码、SQL 结果行与 token。
 #### `env init` — 初始化配置文件
 
 ```powershell
-cosmic-dev-helper env init
+cosmic-dev-tool env init
 ```
 
 仅在缺失时创建 `config.json`、`environments.json`、`workspaces-registry.json`，
@@ -289,10 +300,11 @@ cosmic-dev-helper env init
 #### `env add` — 新增/更新环境（先验证，成功后写入）
 
 ```powershell
-Get-Content secret.txt | cosmic-dev-helper env add --id demo_uat --name 示例UAT `
+$env:COSMIC_APP_SECRET = Get-Content secret.txt -Raw
+Get-Content monitor.txt | cosmic-dev-tool env add --id demo_uat --name 示例UAT `
   --domain https://cosmic-uat.example.com/ierp `
   --account-id <accountId> --tenantid demo-ierp `
-  --app-id demo_app --app-secret-stdin --user <user> `
+  --app-id demo_app --user <user> --monitor-user admin --monitor-password-stdin `
   --sql-api-url "/kapi/v2/demo/demo_devportal_ext/AI-Tool" `
   --lib-dir "D:/Kingdee/Projects/demo/mservice-cosmic/lib" `
   --set-default
@@ -302,6 +314,12 @@ Get-Content secret.txt | cosmic-dev-helper env add --id demo_uat --name 示例UA
 历史）→ 环境变量 `COSMIC_APP_SECRET`。`--app-secret` 与 `--app-secret-stdin`
 互斥（同时传返回 `INVALID_ARGUMENT`，exit 2）；stdin 为空同样拒绝。
 
+Monitor Eye 密码来源顺序：`--monitor-password-stdin` → `--monitor-password`（不推荐）
+→ 环境变量 `COSMIC_MONITOR_PASSWORD`。`--monitor-password` 与 `--monitor-password-stdin`
+互斥（同时传返回 `INVALID_ARGUMENT`，exit 2）；stdin 为空同样拒绝。
+`--app-secret-stdin` 与 `--monitor-password-stdin` 都从标准输入读取，不能同时使用；
+请用环境变量 `COSMIC_APP_SECRET` 或 `COSMIC_MONITOR_PASSWORD` 提供其中一个。
+
 执行顺序：配置校验 → 鉴权 → 元数据检查（`pc_devportal_main`）→ SQL 验证
 （配置了 `sql_api_url` 时）→ 全部通过才写入 `environments.json`。任何一步失败
 都不会落盘。成功返回 `{"env": "<id>", "saved": true}`。
@@ -309,26 +327,27 @@ Get-Content secret.txt | cosmic-dev-helper env add --id demo_uat --name 示例UA
 #### `env list`
 
 ```powershell
-cosmic-dev-helper env list
+cosmic-dev-tool env list
 ```
 
-输出 `data.environments[]`（id/name/domain/tenantid/default）。
+输出 `data.environments[]`（id/name/domain/tenantid/default 等；不包含 `appSecret` 与
+`monitor_password`）。
 
 #### `env show`
 
 ```powershell
-cosmic-dev-helper env show --id demo_uat
-cosmic-dev-helper env show --id demo_uat --show-secrets
+cosmic-dev-tool env show --id demo_uat
+cosmic-dev-tool env show --id demo_uat --show-secrets
 ```
 
 `data` 为该环境配置对象（结构与 `environments.json` 元素一致）。默认移除
-`appSecret` 字段；只有显式传入 `--show-secrets` 时才回显应用密钥。**永不**显示运行时 token。
-`env list` 同样不输出 `appSecret`。
+`appSecret` 与 `monitor_password` 字段；只有显式传入 `--show-secrets` 时才回显这两个密钥。
+**永不**显示运行时 token、Monitor Eye Cookie 与 CSRF token。`env list` 同样不输出这两个密钥。
 
 #### `env test`
 
 ```powershell
-cosmic-dev-helper env test --id demo_uat
+cosmic-dev-tool env test --id demo_uat
 ```
 
 返回 `env` / `appToken` / `accessToken` / `metadata` / `sql` 状态；
@@ -343,9 +362,9 @@ cosmic-dev-helper env test --id demo_uat
 ### 5.2 `workspace`：工作区管理
 
 ```powershell
-cosmic-dev-helper workspace list
-cosmic-dev-helper workspace show --path D:/Kingdee/Projects/demo/app
-cosmic-dev-helper workspace add --id demo_uat --path D:/Kingdee/Projects/demo/app
+cosmic-dev-tool workspace list
+cosmic-dev-tool workspace show --path D:/Kingdee/Projects/demo/app
+cosmic-dev-tool workspace add --id demo_uat --path D:/Kingdee/Projects/demo/app
 ```
 
 - `list` 输出 `data.workspaces[]`（id/path）。
@@ -376,9 +395,9 @@ cosmic-dev-helper workspace add --id demo_uat --path D:/Kingdee/Projects/demo/ap
 #### 5.3.1 `metadata form`
 
 ```powershell
-cosmic-dev-helper metadata form --form pc_devportal_main --env demo_uat
-cosmic-dev-helper metadata form --form pc_devportal_main --env demo_uat --output form.json
-cosmic-dev-helper metadata form --form pc_devportal_main --env demo_uat --format xml --output form.xml
+cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat
+cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat --output form.json
+cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat --format xml --output form.xml
 ```
 
 `--output` 与 `lib` 的行为一致：JSON 模式把完整成功信封写入文件，stdout 仍打印信封；
@@ -398,8 +417,8 @@ cosmic-dev-helper metadata form --form pc_devportal_main --env demo_uat --format
 #### 5.3.2 `metadata entity`
 
 ```powershell
-cosmic-dev-helper metadata entity --entity kdtest_bill --env demo_uat
-cosmic-dev-helper metadata entity --entity kdtest_bill --env demo_uat --format xml
+cosmic-dev-tool metadata entity --entity kdtest_bill --env demo_uat
+cosmic-dev-tool metadata entity --entity kdtest_bill --env demo_uat --format xml
 ```
 
 按传入的实体元数据标识直接获取并转换为统一文档，不再从表单推导。
@@ -408,9 +427,9 @@ cosmic-dev-helper metadata entity --entity kdtest_bill --env demo_uat --format x
 #### 5.3.3 `metadata local`
 
 ```powershell
-cosmic-dev-helper metadata local --file "D:/.../metadata/demo_paybill.dym"
-cosmic-dev-helper metadata local --file "D:/.../FormMetadata.xml" --output out.json
-cosmic-dev-helper metadata local --file "D:/.../FormMetadata.xml" --format xml --output out.xml
+cosmic-dev-tool metadata local --file "D:/.../metadata/demo_paybill.dym"
+cosmic-dev-tool metadata local --file "D:/.../FormMetadata.xml" --output out.json
+cosmic-dev-tool metadata local --file "D:/.../FormMetadata.xml" --format xml --output out.xml
 ```
 
 支持三类根节点，按实际 XML 自动分派：
@@ -484,11 +503,11 @@ metadata entity --entity <实体元数据标识>
 #### `sql query` — 自定义 SQL / SQL 文件
 
 ```powershell
-cosmic-dev-helper sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat
-cosmic-dev-helper sql query --db-route sys --file query.sql --env demo_uat
-cosmic-dev-helper sql query --db-route sys --sql "SELECT 1" --dry-run   # 仅守卫+路由校验
-cosmic-dev-helper sql query --db-route sys --sql "SELECT fid FROM t_sec_user;" --env demo_uat --max-rows 100 --retry 2
-cosmic-dev-helper sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat --output result.json
+cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat
+cosmic-dev-tool sql query --db-route sys --file query.sql --env demo_uat
+cosmic-dev-tool sql query --db-route sys --sql "SELECT 1" --dry-run   # 仅守卫+路由校验
+cosmic-dev-tool sql query --db-route sys --sql "SELECT fid FROM t_sec_user;" --env demo_uat --max-rows 100 --retry 2
+cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat --output result.json
 ```
 
 - `--db-route` 必填，工具**不自动推断**；可从实体统一文档
@@ -548,8 +567,8 @@ cosmic-dev-helper sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_
 #### `sql columns` — 查询表字段清单
 
 ```powershell
-cosmic-dev-helper sql columns --db-route sys.meta --table t_meta_entitydesign --env demo_uat
-cosmic-dev-helper sql columns --db-route sys --table t_demo --dialect oracle --schema APPDATA --env demo_uat
+cosmic-dev-tool sql columns --db-route sys.meta --table t_meta_entitydesign --env demo_uat
+cosmic-dev-tool sql columns --db-route sys --table t_demo --dialect oracle --schema APPDATA --env demo_uat
 ```
 
 - 按 `--dialect`（`mysql` 默认、`oracle`、`postgres`/`pg`、`sqlserver`/`mssql`、
@@ -562,7 +581,7 @@ cosmic-dev-helper sql columns --db-route sys --table t_demo --dialect oracle --s
 #### `sql preset` — 预置查询
 
 ```powershell
-cosmic-dev-helper sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
+cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
 ```
 
 当前预置类型 `getMetaInfoByNumberOrNameLike` 按元数据标识/名称关键字返回候选。
@@ -595,8 +614,8 @@ cosmic-dev-helper sql preset --type getMetaInfoByNumberOrNameLike --keyword barc
 #### `lib init` — 建立索引
 
 ```powershell
-cosmic-dev-helper lib init            # 首次；已存在数据库时报 LIB_DB_EXISTS
-cosmic-dev-helper lib init --force    # 删除重建（源码缓存会丢失）
+cosmic-dev-tool lib init            # 首次；已存在数据库时报 LIB_DB_EXISTS
+cosmic-dev-tool lib init --force    # 删除重建（源码缓存会丢失）
 ```
 
 扫描 `lib_dir` 全部 `*.jar`（含嵌套 jar，`!` 连接路径，默认最深 3 层）。
@@ -622,8 +641,8 @@ cosmic-dev-helper lib init --force    # 删除重建（源码缓存会丢失）
 #### `lib sync` — 增量同步
 
 ```powershell
-cosmic-dev-helper lib sync --preview   # 只预览差异，不写库
-cosmic-dev-helper lib sync
+cosmic-dev-tool lib sync --preview   # 只预览差异，不写库
+cosmic-dev-tool lib sync
 ```
 
 按 relativePath + SHA-256 判定新增/变更/删除，失效相关源码缓存。
@@ -642,9 +661,9 @@ cosmic-dev-helper lib sync
 #### `lib find` — 查找类
 
 ```powershell
-cosmic-dev-helper lib find --class kd.bos.entity.datamodel.IDataModel
-cosmic-dev-helper lib find --class IDataModel    # 简单名，多匹配时 ambiguous=true
-cosmic-dev-helper lib find --class IDataModel --package kd.bos.entity.datamodel --jar-name bos-entity-metadata-8.0.jar
+cosmic-dev-tool lib find --class kd.bos.entity.datamodel.IDataModel
+cosmic-dev-tool lib find --class IDataModel    # 简单名，多匹配时 ambiguous=true
+cosmic-dev-tool lib find --class IDataModel --package kd.bos.entity.datamodel --jar-name bos-entity-metadata-8.0.jar
 ```
 
 `--package`、`--jar-name` 为精确过滤条件，可与简单名组合缩小范围。
@@ -655,10 +674,10 @@ relativePath/jarSha256/nestedDepth/classEntry/sourceStatus`。
 #### `lib source` — 获取源码
 
 ```powershell
-cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
-cosmic-dev-helper lib source --class com.foo.Bar --jar-name demo-api-1.0.jar
-cosmic-dev-helper lib source --class com.foo.Bar --jar-id <sha256>  # 与 --jar-name 互斥
-cosmic-dev-helper lib source --class com.foo.Bar --force               # 跳过缓存
+cosmic-dev-tool lib source --class kd.bos.entity.datamodel.IDataModel
+cosmic-dev-tool lib source --class com.foo.Bar --jar-name demo-api-1.0.jar
+cosmic-dev-tool lib source --class com.foo.Bar --jar-id <sha256>  # 与 --jar-name 互斥
+cosmic-dev-tool lib source --class com.foo.Bar --force               # 跳过缓存
 ```
 
 源码获取顺序：
@@ -688,6 +707,145 @@ cosmic-dev-helper lib source --class com.foo.Bar --force               # 跳过�
 文档中保留，当前返回 `COMMAND_NOT_IMPLEMENTED`（exit 2），并回显 `command`
 与 `class`。
 
+### 5.6 `monitor`：Monitor Eye 日志查询
+
+Monitor Eye 服务地址由环境配置的 `domain` 拼接 `/monitor/eye`，使用环境中的
+`monitor_user` / `monitor_password` 登录。该凭据与会话**独立于**苍穹应用
+`user`/`appId`/`appSecret` 与 token，`monitor` 命令不要求配置应用密钥。
+
+#### 通用认证与验证码参数
+
+以下参数可同时用于 `monitor login` 与 `monitor query`：
+
+| 参数 | 说明 |
+|---|---|
+| `--force-relogin`（别名 `--force`） | 忽略当前会话缓存，强制重新登录 |
+| `--captcha <文本>` | 人工识别出的验证码文本；用于服务端启用验证码时的二次调用 |
+| `--login-id <id>` | 与 `--captcha` 联用的 `loginId`；缺省使用本次 `verifyCode` 返回值 |
+| `--captcha-image <path>` | 验证码图片保存路径；缺省 `db/monitor-captcha-<env>.jpg` |
+| `--no-ocr` | 兼容参数；当前版本未内置 OCR 引擎，始终使用人工验证码流程 |
+
+**验证码限制**：当前版本不包含自动 OCR，也**不会阻塞等待 stdin**。当服务端返回
+`enable=true` 时，首次调用返回可恢复错误 `MONITOR_CAPTCHA_REQUIRED`（exit 3），
+`error.details` 提供 `loginId` 与 `captchaImage` 路径；人工查看图片后，带上
+`--captcha` 与 `--login-id` 重新执行同一命令完成登录：
+
+```powershell
+# 首次：获取并保存验证码图片
+cosmic-dev-tool monitor login
+# 返回 MONITOR_CAPTCHA_REQUIRED，details.captchaImage 指向图片，details.loginId 为登录会话标识
+
+# 再次：提交人工识别的验证码
+cosmic-dev-tool monitor login --captcha <验证码> --login-id <loginId>
+```
+
+#### `monitor login` — 登录并建立会话
+
+```powershell
+cosmic-dev-tool monitor login
+cosmic-dev-tool monitor login --force-relogin
+```
+
+成功输出：
+
+```json
+{
+  "env": "demo_uat",
+  "monitorUrl": "https://example.com/ierp/monitor/eye",
+  "username": "admin",
+  "sessionReused": false,
+  "sessionCached": true
+}
+```
+
+- 默认优先复用本地会话缓存；复用前调用 `/user/info`（失败时回退 `/hasToken`）向服务端校验。
+- 会话缓存位于 `db/monitor-session-{env_id}-{userHash}.json`，按环境、base URL、用户名隔离，
+  版本化存储，TTL 30 分钟（1800 秒），文件写入采用原子替换。
+- 并发登录使用文件锁，避免同一环境/账号同时刷新会话；缓存读写失败不会泄露会话内容。
+- 登录流程：`/verifyCode` → `/getPublicKey`（GET 返回非 JSON 时回退 POST 表单）→ RSA-OAEP/SHA-1
+  加密密码 → `/login`；要求响应 `code == 0` 且携带 `monitor-csrf-token` 与认证 Cookie。
+
+#### `monitor query` — 查询日志并自动分析
+
+```powershell
+cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --hours 24
+cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --keyword PkUtil --hours 24 --raw 5
+cosmic-dev-tool monitor query --start-time "2026-12-24 10:00:00" --trace-id bf94dffc1e3146ce
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--trace-id <id>`（别名 `--trace`） | 无 | Monitor Eye TraceId |
+| `--keyword <text>` | 无 | 关键字；首次服务端查询无命中且有关键字时，自动去掉关键字重查并在本地过滤 |
+| `--start-time <time>` | 无 | 开始时间，本地时间 UTC+8，格式 `YYYY-MM-DD HH:MM:SS` |
+| `--hours <n>` | `1.0` | 未指定 `--start-time` 时查询最近 n 小时，支持小数，必须大于 0 |
+| `--size <n>` | `5000` | 服务端最大返回记录数，必须大于 0 |
+| `--raw <n>` | `0` | 在 `data.records` 中附带前 n 条原始记录（0 表示不附带） |
+
+时间窗口发送给服务端时转换为 UTC ISO 格式（如 `2026-12-24T02:00:00.000Z`）。查询默认先调用
+`/logQuery`，HTTP 404 时回退 `/logQuery/query`；HTTP 401/403、认证重定向或业务码
+`50009`/`401`/`403`/`301` 时清除当前缓存并自动重登一次后重试，二次失败返回
+`MONITOR_SESSION_EXPIRED`。
+
+关键字回退：第一次带关键字查询返回空结果时，去掉关键字按相同时间窗口重查；随后对完整
+序列化记录做大小写不敏感子串过滤，输出 `keywordFallback: true`，并保留服务端未过滤总数
+`serverRecordCount` 与过滤后 `recordCount`。第二次请求失败时返回
+`MONITOR_KEYWORD_FALLBACK_FAILED`（不再退化为空成功）。
+
+输出 `data` 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `env` / `monitorUrl` / `username` | 当前环境、Monitor Eye 地址与登录用户 |
+| `traceId` / `keyword` | 查询条件；未提供时为 `null` |
+| `timeRange.start` / `timeRange.end` | 实际查询窗口（UTC ISO-8601，`.000Z`） |
+| `sessionReused` / `sessionRelogged` | 是否复用缓存、是否在查询过程中自动重登 |
+| `recordCount` / `serverRecordCount` | 最终返回记录数 / 服务端原始记录数 |
+| `keywordFallback` | 是否触发本地关键字回退过滤 |
+| `rawReturned` | 实际附带原始记录数（仅当 `--raw > 0` 时输出 `records` 数组） |
+| `analysis` | 自动分析结果，字段见下表 |
+
+`analysis` 结构（与既有 Python 分析契约一致）：
+
+| 字段 | 说明 |
+|---|---|
+| `total` | 分析记录总数 |
+| `trace_id` | 查询 TraceId |
+| `errors[]` | ERROR 级别日志（`message`/`className`/`methodName`/`time`/`cost`） |
+| `business_errors[]` | 非 ERROR 级别的业务报错（含 `level`，已去重） |
+| `sqls[]` | SQL 记录按耗时降序（`cost`/`datasource`/`sql`/`time`） |
+| `build_trees[]` | BuildTree 性能信息（`total`/`query`/`zip`/`size`） |
+| `context` | 从 `logtags` 提取的上下文（formId/formName/opKey/opMethod/appId/userName/tenantId 等） |
+| `summary` | 性能摘要：`total_cost_ms`/`build_tree_total_ms`/`slow_sql_count`/`db_cost_ms`/`redis_count`/`redis_ms`/`error_count`/`web_cost_ms`/`rpc_cost_ms` |
+
+输出支持统一 `--output` / `--output-summary`；stdout 仍为单个 JSON 信封。
+
+#### `monitor status` / `monitor logout`
+
+```powershell
+cosmic-dev-tool monitor status
+cosmic-dev-tool monitor logout
+```
+
+- `status` 输出 `env`/`monitorUrl`/`username`/`cached`/`expired`/`valid`；其中 `valid`
+  仅在缓存存在、未过期且经服务端校验通过时为 `true`。
+- `logout` 清除当前环境/账号的本地会话缓存，输出 `cleared`（无缓存时为 `false`）。
+
+#### Monitor Eye 错误码
+
+| 错误码 | exit | 说明 |
+|---|---|---|
+| `MONITOR_CONFIG_MISSING` | 3 | 缺少 `monitor_user` / `monitor_password` |
+| `MONITOR_AUTH_FAILED` | 3 | 登录失败、密码错误、缺失 CSRF/Cookie 等（`details.stage`/`reason`） |
+| `MONITOR_CAPTCHA_REQUIRED` | 3 | 服务端启用验证码，需人工识别后带 `--captcha`/`--login-id` 重试 |
+| `MONITOR_SESSION_EXPIRED` | 3 | 自动重登后仍鉴权失败 |
+| `MONITOR_LOGIN_IN_PROGRESS` | 3 | 登录锁被其他进程占用 |
+| `MONITOR_QUERY_FAILED` | 4 | 查询接口 HTTP/业务错误（`details.apiCode`/`apiMessage`/`httpStatus`） |
+| `MONITOR_KEYWORD_FALLBACK_FAILED` | 4 | 关键字回退第二次请求失败 |
+| `MONITOR_RESPONSE_INVALID` | 5 | 登录或查询响应非 JSON / 结构不符合约定 |
+| `MONITOR_SESSION_IO_FAILED` | 5 | 会话缓存读写失败 |
+| `CONFIG_INVALID_MONITOR_USER` / `CONFIG_INVALID_MONITOR_PASSWORD` | 2 | 配置中 Monitor 字段格式非法 |
+
 ---
 
 ## 6. 典型工作流
@@ -695,26 +853,31 @@ cosmic-dev-helper lib source --class com.foo.Bar --force               # 跳过�
 ```powershell
 # 1. 准备配置（见第 3 节）
 # 2. 验证环境
-cosmic-dev-helper env test --id demo_uat
+cosmic-dev-tool env test --id demo_uat
 
 # 3. 检索元数据标识（多个候选需人工/Agent 显式选择）
-cosmic-dev-helper sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
+cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
 
 # 4. 取表单 → 解析实体标识 → 取实体（form 命令内部完成合并）
-cosmic-dev-helper metadata form --form pc_devportal_main --env demo_uat
+cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat
 
 # 5. 从实体文档取 dbRoute / tableName，再执行只读 SQL
-cosmic-dev-helper metadata entity --entity <实体标识> --env demo_uat
-cosmic-dev-helper sql columns --db-route sys --table t_sec_user --env demo_uat
-cosmic-dev-helper sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;"
+cosmic-dev-tool metadata entity --entity <实体标识> --env demo_uat
+cosmic-dev-tool sql columns --db-route sys --table t_sec_user --env demo_uat
+cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;"
 
 # 6. 建立 Lib 索引（首次约 1~2 分钟/千 jar）
-cosmic-dev-helper lib init
-cosmic-dev-helper lib sync --preview
+cosmic-dev-tool lib init
+cosmic-dev-tool lib sync --preview
 
 # 7. 找类与取源码
-cosmic-dev-helper lib find --class IDataModel
-cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
+cosmic-dev-tool lib find --class IDataModel
+cosmic-dev-tool lib source --class kd.bos.entity.datamodel.IDataModel
+
+# 8. 查询 Monitor Eye 日志（首次启用验证码时按提示人工识别后重试）
+cosmic-dev-tool monitor login
+cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --hours 24
+cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --keyword PkUtil --raw 5
 ```
 
 ---
@@ -722,13 +885,20 @@ cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
 ## 7. 安全说明
 
 - 配置文件允许明文保存凭据（本地使用要求），但日志、stderr、错误信封中
-  **永不**出现 token / Cookie / appSecret（日志写入前统一脱敏为 `***`）。
-- `env list`/`env show` 默认隐藏 `appSecret`；仅 `env show --show-secrets` 显式回显。
-- 新增环境优先通过 `--app-secret-stdin` 或环境变量 `COSMIC_APP_SECRET` 提供密钥。
+  **永不**出现 token / Cookie / appSecret / monitor_password / Monitor Eye CSRF token /
+  RSA 密文 / 验证码图片内容（日志写入前统一脱敏为 `***`）。
+- `env list`/`env show` 默认隐藏 `appSecret` 与 `monitor_password`；仅 `env show --show-secrets` 显式回显。
+  例外：`MONITOR_CAPTCHA_REQUIRED` 可恢复错误信封会保留完成两步验证码登录所需的
+  `loginId` 与验证码图片路径。
+- Monitor Eye 凭据与会话独立于苍穹应用凭据和 token；会话缓存仅存放在本地 `db/`（已被忽略），
+  不写入日志或 stdout。
+- 新增环境优先通过 `--app-secret-stdin` / `COSMIC_APP_SECRET` 与
+  `--monitor-password-stdin` / `COSMIC_MONITOR_PASSWORD` 提供密钥。
 - token 仅保存在内存；刷新在 HTTP 301/302/307/308/401 时自动进行一次。
+- Monitor Eye 查询自动重登同一命令最多进行一次，避免认证失败循环。
 - SQL 工具仅允许只读语句；服务端仍建议使用只读数据库账号。
 - SQL 文本仅在 `--verbose` 时写入日志，且截断至 2KB。
-- 不提供跳过 TLS 校验的选项。
+- 不提供跳过 TLS 校验的选项；证书失败不会静默降级。
 
 ---
 
@@ -736,8 +906,8 @@ cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
 
 | 现象 | 原因与处理 |
 |---|---|
-| exit 3，`CONFIG_NOT_FOUND` | 缺少 `config/config.json`；先 `cosmic-dev-helper env init` 或复制示例并填写 |
-| exit 3，`ENV_NOT_FOUND` | 环境 id 不存在；`cosmic-dev-helper env list` 查看，或用 `--env` 指定 |
+| exit 3，`CONFIG_NOT_FOUND` | 缺少 `config/config.json`；先 `cosmic-dev-tool env init` 或复制示例并填写 |
+| exit 3，`ENV_NOT_FOUND` | 环境 id 不存在；`cosmic-dev-tool env list` 查看，或用 `--env` 指定 |
 | exit 3，`ENV_NOT_SELECTED` | 未显式指定环境且无默认/唯一环境；用 `--env` 或 `--workspace` |
 | `CONFIG_INVALID_DOMAIN` | domain 必须包含 `/ierp` |
 | `SQL_API_URL_MISSING` | 环境未配置 `sql_api_url`；`env add` 或手动补充 |
@@ -749,7 +919,7 @@ cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
 | exit 4，`SQL_PERMISSION_DENIED` | 数据库权限不足；检查数据库账号权限 |
 | exit 4，`SQL_API_ERROR` 且 `errorClass=ROUTE_UNAVAILABLE` | dbRoute 未配置数据源；核对实体文档中的 `storage.dbRoute` |
 | `LIB_DB_EXISTS` | 索引已存在；增量用 `lib sync`，重建用 `lib init --force`（会清空源码缓存） |
-| `LIB_DB_NOT_INITIALIZED` | 先执行 `cosmic-dev-helper lib init` |
+| `LIB_DB_NOT_INITIALIZED` | 先执行 `cosmic-dev-tool lib init` |
 | `LIB_DIR_MISSING` | 环境未配置 `lib_dir` 或路径不存在 |
 | exit 8，`PARTIAL_SUCCESS` | 部分 jar 损坏被跳过；检查 stderr 中 `JAR_CORRUPT` 等告警 |
 | `DECOMPILER_UNAVAILABLE` | `javaPath` 不可执行；或显式配置的 `cfrJar` 不存在（移除该配置以使用内置 CFR） |
@@ -757,11 +927,18 @@ cosmic-dev-helper lib source --class kd.bos.entity.datamodel.IDataModel
 | `LIB_CLASS_NOT_FOUND` | 先 `lib init/sync`；确认 FQCN（内部类保留 `$`）或过滤条件 |
 | `LIB_CLASS_AMBIGUOUS` | 简单类名命中多个源码来源；用 `--jar-id`/`--jar-name` 限定 |
 | `JAR_NOT_FOUND` | `--jar-id` 不在索引中；先 `lib sync` 或检查 id |
-| `WORKSPACE_NOT_FOUND` | 工作区未注册或路径不存在；`cosmic-dev-helper workspace add` 注册 |
+| `WORKSPACE_NOT_FOUND` | 工作区未注册或路径不存在；`cosmic-dev-tool workspace add` 注册 |
 | `METADATA_NOT_FOUND` | 表单元数据缺少根 `EntityId`；检查表单实体绑定或改用 `--format xml` |
 | `LOCAL_FILE_READ_FAILED` | `--file` 路径不存在或不可读（exit 5） |
 | `UNSUPPORTED_METADATA_ROOT` / `CONFIG_INVALID` | 本地文件不是 FormMetadata/EntityMetadata/DeployMetadata；检查 `rootTag` |
 | `COMMAND_NOT_IMPLEMENTED` | 调用了保留的规划命令；当前版本未实现（exit 2） |
+| exit 3，`MONITOR_CONFIG_MISSING` | 环境缺少 `monitor_user` 或 `monitor_password`；补齐环境配置 |
+| exit 3，`MONITOR_CAPTCHA_REQUIRED` | 服务端启用验证码；查看 `details.captchaImage` 图片，带 `--captcha <文本> --login-id <details.loginId>` 重跑 |
+| exit 3，`MONITOR_AUTH_FAILED` | Monitor Eye 用户名/密码错误、缺失 CSRF/Cookie 或被限制；查看 `details.reason` |
+| exit 3，`MONITOR_SESSION_EXPIRED` | 自动重登后仍鉴权失败；检查账号状态或使用 `--force-relogin` |
+| exit 4，`MONITOR_QUERY_FAILED` | Monitor Eye 查询接口失败；查看 `details.httpStatus`/`details.apiCode`/`details.apiMessage` |
+| exit 4，`MONITOR_KEYWORD_FALLBACK_FAILED` | 关键字无命中后去关键字重查失败；去掉 `--keyword` 或缩小时间范围重试 |
+| exit 5，`MONITOR_RESPONSE_INVALID` | Monitor Eye 返回非 JSON 或数据结构异常；确认 `domain` 指向正确且未被网关拦截 |
 
 ---
 
@@ -786,4 +963,6 @@ cargo test --workspace
 
 工程结构：`crates/cosmic-common`（配置/错误/鉴权/日志/进度）、
 `cosmic-sql`（只读守卫/API）、`cosmic-metadata`（在线获取/统一 JSON 转换）、
+`cosmic-monitor`（Monitor Eye 登录/会话/RSA/查询/日志分析）、
 `cosmic-lib`（扫描/SQLite/源码/CFR）、`cosmic-cli`（命令路由与信封）。
+Monitor Eye 集成测试使用本地 Mock HTTP 服务，不访问真实环境。

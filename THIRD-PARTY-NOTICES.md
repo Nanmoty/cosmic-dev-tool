@@ -33,3 +33,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Monitor Eye 模块 Rust 依赖
+
+以下 Rust crate 通过 `Cargo.lock` 固定版本并随二进制静态链接，其许可文本见各自 crate 源码包：
+
+| crate | 版本 | 许可 | 项目主页 |
+|---|---|---|---|
+| `rsa` | 0.9.x | MIT OR Apache-2.0 | https://github.com/RustCrypto/RSA |
+| `sha1` | 0.10.x | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| `base64` | 0.22.x | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
+| `rand` | 0.8.x | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
+| `regex` | 1.x | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| `html-escape` | 0.3.x | MIT | https://github.com/modood/html-escape |

@@ -3,10 +3,10 @@ name = "cosmic-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "cosmic-dev-helper 命令行入口：命令路由、JSON 信封、退出码"
+description = "cosmic-dev-tool 命令行入口：命令路由、JSON 信封、退出码"
 
 [[bin]]
-name = "cosmic-dev-helper"
+name = "cosmic-dev-tool"
 path = "src/main.rs"
 
 [dependencies]
@@ -16,6 +16,7 @@ serde_json.workspace = true
 cosmic-common = { path = "../cosmic-common" }
 cosmic-metadata = { path = "../cosmic-metadata" }
 cosmic-sql = { path = "../cosmic-sql" }
+cosmic-monitor = { path = "../cosmic-monitor" }
 cosmic-lib = { path = "../cosmic-lib" }
 ulid.workspace = true
 

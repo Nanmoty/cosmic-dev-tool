@@ -106,6 +106,12 @@ pub struct EnvironmentConfig {
     /// SDK/JAR 根目录。
     #[serde(rename = "lib_dir")]
     pub lib_dir: Option<String>,
+    /// Monitor Eye 登录用户。
+    #[serde(rename = "monitor_user")]
+    pub monitor_user: Option<String>,
+    /// Monitor Eye 登录密码。
+    #[serde(rename = "monitor_password")]
+    pub monitor_password: Option<String>,
 }
 
 impl EnvironmentConfig {
@@ -147,7 +153,19 @@ impl EnvironmentConfig {
         insert_opt(&mut map, "tenantid", &self.tenantid);
         insert_opt(&mut map, "accountId", &self.account_id);
         insert_opt(&mut map, "lib_dir", &self.lib_dir);
+        insert_opt(&mut map, "monitor_user", &self.monitor_user);
+        insert_opt(&mut map, "monitor_password", &self.monitor_password);
         Value::Object(map)
+    }
+
+    /// Monitor Eye 登录用户（非空）。
+    pub fn monitor_user_str(&self) -> Option<&str> {
+        Self::field(&self.monitor_user)
+    }
+
+    /// Monitor Eye 登录密码（非空）。
+    pub fn monitor_password_str(&self) -> Option<&str> {
+        Self::field(&self.monitor_password)
     }
 }
 
@@ -233,6 +251,41 @@ pub struct EffectiveEnvironment {
     pub cfr_jar: Option<PathBuf>,
     /// 嵌套 jar 最大深度。
     pub max_nested_jar_depth: usize,
+    /// Monitor Eye 登录用户。
+    pub monitor_user: Option<String>,
+    /// Monitor Eye 登录密码。
+    pub monitor_password: Option<String>,
+}
+
+/// Monitor Eye 所需的最小环境配置。
+///
+/// 不要求苍穹应用鉴权字段，供 `monitor` 命令独立解析。
+///
+/// 故意不实现 `Debug`，避免密码被意外打印。
+#[derive(Clone)]
+pub struct MonitorEnvironment {
+    /// 环境 id。
+    pub id: String,
+    /// 苍穹访问地址（已去掉尾部 `/`）。
+    pub domain: String,
+    /// Monitor Eye 登录用户。
+    pub monitor_user: Option<String>,
+    /// Monitor Eye 登录密码。
+    pub monitor_password: Option<String>,
+    /// HTTP 超时（秒）。
+    pub http_timeout_seconds: u64,
+}
+
+impl MonitorEnvironment {
+    /// Monitor Eye 服务基础地址：`domain + /monitor/eye`。
+    pub fn monitor_base_url(&self) -> String {
+        let domain = self.domain.trim_end_matches('/');
+        if domain.ends_with("/monitor/eye") {
+            domain.to_string()
+        } else {
+            format!("{domain}/monitor/eye")
+        }
+    }
 }
 
 /// 加载三份配置并校验。
@@ -480,6 +533,27 @@ pub fn validate_environment(
         )
         .with_details(json!({ "env": environment.id })));
     }
+    if let Some(user) = EnvironmentConfig::field(&environment.monitor_user)
+        && (user.trim().is_empty() || user.chars().any(|c| c == '\r' || c == '\n'))
+    {
+        return Err(CosmicError::new(
+            "CONFIG_INVALID_MONITOR_USER",
+            format!(
+                "环境 {} 的 monitor_user 不能为空白且不能含换行",
+                environment.id
+            ),
+        )
+        .with_details(json!({ "env": environment.id, "field": "monitor_user" })));
+    }
+    if let Some(password) = EnvironmentConfig::field(&environment.monitor_password)
+        && password.chars().any(|c| c == '\r' || c == '\n')
+    {
+        return Err(CosmicError::new(
+            "CONFIG_INVALID_MONITOR_PASSWORD",
+            format!("环境 {} 的 monitor_password 不能含换行", environment.id),
+        )
+        .with_details(json!({ "env": environment.id, "field": "monitor_password" })));
+    }
     Ok(())
 }
 
@@ -521,7 +595,7 @@ pub fn select_environment(
     if bundle.environments.is_empty() {
         return Err(
             CosmicError::new("ENV_EMPTY", "environments.json 为空，请先添加环境配置")
-                .with_hint("运行 `cosmic-dev-helper env add` 添加环境。"),
+                .with_hint("运行 `cosmic-dev-tool env add` 添加环境。"),
         );
     }
     let explicit = cli_env
@@ -601,7 +675,7 @@ fn select_by_workspace(bundle: &ConfigBundle, workspace: &Path) -> Result<String
             "environments": environment_summaries(&bundle.environments),
         }))
         .with_hint(
-            "选择已有环境，或运行 `cosmic-dev-helper workspace add --id <envId> --path <path>` 新增绑定。",
+            "选择已有环境，或运行 `cosmic-dev-tool workspace add --id <envId> --path <path>` 新增绑定。",
         )),
         1 => Ok(matches.remove(0)),
         _ => Err(CosmicError::new(
@@ -665,6 +739,28 @@ pub fn effective_environment(
         java_path: bundle.global.java_path(),
         cfr_jar,
         max_nested_jar_depth: bundle.global.max_nested_jar_depth(),
+        monitor_user: environment.monitor_user_str().map(str::to_string),
+        monitor_password: environment.monitor_password_str().map(str::to_string),
+    })
+}
+
+/// 解析 Monitor Eye 所需的环境配置（不要求苍穹应用鉴权字段）。
+pub fn effective_monitor_environment(
+    bundle: &ConfigBundle,
+    env_id: &str,
+) -> Result<MonitorEnvironment, CosmicError> {
+    let environment = bundle.environment(env_id).ok_or_else(|| {
+        CosmicError::new("ENV_NOT_FOUND", format!("环境不存在：{env_id}"))
+            .with_details(json!({ "environments": environment_summaries(&bundle.environments) }))
+    })?;
+    Ok(MonitorEnvironment {
+        id: environment.id.clone(),
+        domain: environment.domain_str().trim_end_matches('/').to_string(),
+        monitor_user: environment
+            .monitor_user_str()
+            .map(|user| user.trim().to_string()),
+        monitor_password: environment.monitor_password_str().map(str::to_string),
+        http_timeout_seconds: resolve_timeout(&bundle.global)?,
     })
 }
 

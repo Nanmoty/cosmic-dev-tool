@@ -156,6 +156,8 @@ pub fn exit_code_for(code: &str) -> i32 {
         | "CONFIG_INVALID_THREADS"
         | "CONFIG_INVALID_TIMEOUT"
         | "CONFIG_INVALID_NESTED_DEPTH"
+        | "CONFIG_INVALID_MONITOR_USER"
+        | "CONFIG_INVALID_MONITOR_PASSWORD"
         | "CONFIG_DUPLICATE_ID"
         | "INVALID_METADATA_KEY"
         | "SQL_EMPTY"
@@ -183,6 +185,11 @@ pub fn exit_code_for(code: &str) -> i32 {
         | "AUTH_UNAUTHORIZED"
         | "AUTH_FORBIDDEN"
         | "AUTH_INVALID_COOKIE"
+        | "MONITOR_CONFIG_MISSING"
+        | "MONITOR_AUTH_FAILED"
+        | "MONITOR_CAPTCHA_REQUIRED"
+        | "MONITOR_SESSION_EXPIRED"
+        | "MONITOR_LOGIN_IN_PROGRESS"
         | "SQL_API_URL_MISSING"
         | "LIB_DIR_MISSING"
         | "LIB_DB_EXISTS"
@@ -202,7 +209,9 @@ pub fn exit_code_for(code: &str) -> i32 {
         | "SQL_API_ERROR"
         | "SQL_API_UNAVAILABLE"
         | "SQL_EXECUTION_FAILED"
-        | "SQL_PERMISSION_DENIED" => 4,
+        | "SQL_PERMISSION_DENIED"
+        | "MONITOR_QUERY_FAILED"
+        | "MONITOR_KEYWORD_FALLBACK_FAILED" => 4,
         // 响应 / 文件 / 数据库解析
         "RESPONSE_INVALID_XML"
         | "RESPONSE_INVALID_JSON"
@@ -214,6 +223,8 @@ pub fn exit_code_for(code: &str) -> i32 {
         | "LANGUAGE_METADATA_UNSUPPORTED"
         | "OUTPUT_WRITE_FAILED"
         | "SQL_RESPONSE_INVALID"
+        | "MONITOR_RESPONSE_INVALID"
+        | "MONITOR_SESSION_IO_FAILED"
         | "JAR_READ_FAILED"
         | "DECOMPILE_FAILED"
         | "DB_WRITE_FAILED" => 5,

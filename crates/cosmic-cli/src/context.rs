@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use cosmic_common::config::{ConfigBundle, EffectiveEnvironment};
+use cosmic_common::config::{ConfigBundle, EffectiveEnvironment, MonitorEnvironment};
 use cosmic_common::error::CosmicError;
 use cosmic_common::logging::{LogLevel, Logger};
 use cosmic_common::progress::Reporter;
@@ -105,6 +105,21 @@ impl EnvContext {
     }
 }
 
+/// Monitor Eye 环境上下文。
+pub struct MonitorContext {
+    /// 环境 id。
+    pub env_id: String,
+    /// Monitor Eye 生效环境（不要求苍穹应用鉴权配置）。
+    pub environment: MonitorEnvironment,
+}
+
+impl MonitorContext {
+    /// 为已解析环境后的错误补充 `execution.env`。
+    pub fn attach<T>(&self, result: Result<T, CosmicError>) -> Result<T, CosmicError> {
+        result.map_err(|err| err.with_execution_env(self.env_id.clone()))
+    }
+}
+
 /// 按 CLI/env/registry 顺序选择环境与工作区。
 ///
 /// `workspace_required` 只影响显式给出的工作区路径：显式路径不存在时
@@ -115,22 +130,13 @@ pub fn resolve_environment(
     tool_dir: &Path,
     workspace_required: bool,
 ) -> Result<EnvContext, CosmicError> {
-    let cli_env = non_empty(cli.env.as_deref());
-    let cosmic_env_value = env::var("COSMIC_ENV").ok();
-    let cosmic_env = non_empty(cosmic_env_value.as_deref());
+    let env_id = select_env_id(cli, bundle)?;
+    let effective = config::effective_environment(bundle, &env_id, tool_dir)?;
     let cli_workspace = cli.workspace.as_deref();
     let cosmic_workspace = env::var("COSMIC_WORKSPACE")
         .ok()
         .filter(|text| !text.trim().is_empty())
         .map(PathBuf::from);
-
-    let selection_workspace = if cli_env.is_some() || cosmic_env.is_some() {
-        None
-    } else {
-        cli_workspace.or(cosmic_workspace.as_deref())
-    };
-    let env_id = config::select_environment(bundle, cli_env, cosmic_env, selection_workspace)?;
-    let effective = config::effective_environment(bundle, &env_id, tool_dir)?;
     let workspace = config::resolve_workspace(
         cli_workspace,
         cosmic_workspace.as_deref(),
@@ -143,6 +149,37 @@ pub fn resolve_environment(
         effective,
         workspace,
     })
+}
+
+/// 解析 Monitor Eye 环境；复用现有环境选择规则，但不要求苍穹应用鉴权字段。
+pub fn resolve_monitor_environment(
+    cli: &Cli,
+    bundle: &ConfigBundle,
+) -> Result<MonitorContext, CosmicError> {
+    let env_id = select_env_id(cli, bundle)?;
+    let environment = config::effective_monitor_environment(bundle, &env_id)
+        .map_err(|err| err.with_execution_env(env_id.clone()))?;
+    Ok(MonitorContext {
+        env_id,
+        environment,
+    })
+}
+
+fn select_env_id(cli: &Cli, bundle: &ConfigBundle) -> Result<String, CosmicError> {
+    let cli_env = non_empty(cli.env.as_deref());
+    let cosmic_env_value = env::var("COSMIC_ENV").ok();
+    let cosmic_env = non_empty(cosmic_env_value.as_deref());
+    let cli_workspace = cli.workspace.as_deref();
+    let cosmic_workspace = env::var("COSMIC_WORKSPACE")
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+        .map(PathBuf::from);
+    let selection_workspace = if cli_env.is_some() || cosmic_env.is_some() {
+        None
+    } else {
+        cli_workspace.or(cosmic_workspace.as_deref())
+    };
+    config::select_environment(bundle, cli_env, cosmic_env, selection_workspace)
 }
 
 fn non_empty(text: Option<&str>) -> Option<&str> {
@@ -183,6 +220,12 @@ impl RunOutput {
     /// 附加环境。
     pub fn with_env(mut self, ctx: &EnvContext) -> Self {
         self.env = Some(ctx.env_id.clone());
+        self
+    }
+
+    /// 直接附加环境 id。
+    pub fn with_env_id(mut self, env_id: impl Into<String>) -> Self {
+        self.env = Some(env_id.into());
         self
     }
 }

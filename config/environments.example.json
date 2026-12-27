@@ -9,6 +9,8 @@
     "appSecret": "<应用密钥>",
     "tenantid": "demo-ierp",
     "accountId": "<accountId>",
+    "monitor_user": "<Monitor Eye 登录用户>",
+    "monitor_password": "<Monitor Eye 登录密码>",
     "lib_dir": "D:/Workspaces/wycl2u/mservice-cosmic/lib"
   }
 ]

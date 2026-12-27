@@ -64,6 +64,7 @@ fn add(runtime: Runtime, cli: &Cli, args: EnvAddArgs) -> Result<RunOutput, Cosmi
     let setup = Setup::load(runtime, cli, true)?;
     let bundle = setup.bundle()?;
     let app_secret = resolve_app_secret(&args)?;
+    let monitor_password = resolve_monitor_password(&args)?;
     let environment = EnvironmentConfig {
         id: args.id.clone(),
         name: Some(args.name),
@@ -75,6 +76,8 @@ fn add(runtime: Runtime, cli: &Cli, args: EnvAddArgs) -> Result<RunOutput, Cosmi
         tenantid: Some(args.tenantid),
         account_id: Some(args.account_id),
         lib_dir: args.lib_dir,
+        monitor_user: args.monitor_user,
+        monitor_password,
     };
     let mut validation_warnings = Vec::new();
     config::validate_environment(&environment, 0, &mut validation_warnings)?;
@@ -114,6 +117,7 @@ fn list(runtime: Runtime, cli: &Cli) -> Result<RunOutput, CosmicError> {
             let mut item = environment.to_json_value();
             if let Some(object) = item.as_object_mut() {
                 object.remove("appSecret");
+                object.remove("monitor_password");
             }
             item["default"] = json!(default_env == Some(environment.id.as_str()));
             item
@@ -135,6 +139,7 @@ fn show(
     let mut value = environment.to_json_value();
     if !show_secrets && let Some(object) = value.as_object_mut() {
         object.remove("appSecret");
+        object.remove("monitor_password");
     }
     Ok(RunOutput::json(value).with_env(&EnvContext {
         env_id: id.to_string(),
@@ -149,7 +154,7 @@ fn resolve_app_secret(args: &EnvAddArgs) -> Result<Option<String>, CosmicError> 
         let mut buffer = String::new();
         std::io::stdin().read_to_string(&mut buffer).map_err(|err| {
             CosmicError::new("INVALID_ARGUMENT", format!("读取标准输入失败：{err}")).with_hint(
-                "通过管道向 --app-secret-stdin 提供应用密钥，例如 Get-Content secret.txt | cosmic-dev-helper env add --app-secret-stdin ...",
+                "通过管道向 --app-secret-stdin 提供应用密钥，例如 Get-Content secret.txt | cosmic-dev-tool env add --app-secret-stdin ...",
             )
         })?;
         return parse_secret_buffer(&buffer).map(Some);
@@ -177,6 +182,39 @@ fn parse_secret_buffer(buffer: &str) -> Result<String, CosmicError> {
         );
     }
     Ok(secret.to_string())
+}
+
+/// 按 `--monitor-password-stdin` → `--monitor-password` → `COSMIC_MONITOR_PASSWORD` 解析密码。
+fn resolve_monitor_password(args: &EnvAddArgs) -> Result<Option<String>, CosmicError> {
+    if args.monitor_password_stdin {
+        let mut buffer = String::new();
+        std::io::stdin().read_to_string(&mut buffer).map_err(|err| {
+            CosmicError::new("INVALID_ARGUMENT", format!("读取标准输入失败：{err}")).with_hint(
+                "通过管道向 --monitor-password-stdin 提供 Monitor Eye 密码，例如 Get-Content secret.txt | cosmic-dev-tool env add --monitor-password-stdin ...",
+            )
+        })?;
+        let secret = buffer.trim();
+        if secret.is_empty() {
+            return Err(CosmicError::new(
+                "INVALID_ARGUMENT",
+                "--monitor-password-stdin 未读取到密码",
+            )
+            .with_hint("通过管道向 --monitor-password-stdin 提供 Monitor Eye 密码。"));
+        }
+        return Ok(Some(secret.to_string()));
+    }
+    if let Some(secret) = args
+        .monitor_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(Some(secret.to_string()));
+    }
+    Ok(std::env::var("COSMIC_MONITOR_PASSWORD")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty()))
 }
 
 fn test(runtime: Runtime, cli: &Cli, id: &str) -> Result<RunOutput, CosmicError> {

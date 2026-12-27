@@ -1,10 +1,10 @@
-# cosmic-dev-helper 命令参考与设计规范
+# cosmic-dev-tool 命令参考与设计规范
 
-> 本文以现有 `cosmic-dev-helper` 命令和已提供的执行示例为基础整理。
+> 本文以现有 `cosmic-dev-tool` 命令和已提供的执行示例为基础整理。
 
 ## 1. 工具定位
 
-`cosmic-dev-helper` 是面向金蝶云苍穹开发环境的本地命令行工具，负责连接开发环境、关联本地项目、获取元数据、执行 SQL 查询，以及建立 JAR / Class 索引并获取源码，为开发人员和 AI Agent 提供统一的开发信息入口。
+`cosmic-dev-tool` 是面向金蝶云苍穹开发环境的本地命令行工具，负责连接开发环境、关联本地项目、获取元数据、执行 SQL 查询、建立 JAR / Class 索引并获取源码，以及查询 Monitor Eye 日志并自动分析，为开发人员和 AI Agent 提供统一的开发信息入口。
 
 核心功能域：
 
@@ -15,6 +15,7 @@
 | `metadata`  | 苍穹元数据获取           | 远程表单、远程实体、本地元数据               |
 | `sql`       | 数据库查询               | 自定义 SQL、SQL 文件、预置 SQL               |
 | `lib`       | JAR 索引与源码获取       | 初始化、增量同步、同步预览、类查找、源码获取 |
+| `monitor`   | Monitor Eye 日志与诊断   | 登录、查询、自动分析、会话状态、注销          |
 
 设计目标：
 
@@ -30,22 +31,22 @@
 发布包结构：
 
 ```text
-cosmic-dev-helper/
-├── cosmic-dev-helper.exe
-├── cosmic-dev-helper使用文档.md
+cosmic-dev-tool/
+├── cosmic-dev-tool.exe
+├── cosmic-dev-tool使用文档.md
 ├── LICENSE
 └── THIRD-PARTY-NOTICES.md
 ```
 
 说明：
 
-- `cosmic-dev-helper.exe`：命令行程序。
-- `cosmic-dev-helper使用文档.md`：使用文档。
+- `cosmic-dev-tool.exe`：命令行程序。
+- `cosmic-dev-tool使用文档.md`：使用文档。
 - `config/` 与 `db/` 不随发布包分发，由命令在工具目录生成：
   - `config/config.json`：全局配置（`env init` 生成）。
   - `config/environments.json`：环境配置列表（`env init` 生成）。
   - `config/workspaces-registry.json`：工作区与环境的关联配置（`env init` 生成）。
-  - `db/`：各环境对应的 Lib 索引数据库（`{env_id}-lib.db`，`lib init` 生成）及相关缓存。
+  - `db/`：各环境对应的 Lib 索引数据库（`{env_id}-lib.db`，`lib init` 生成）及相关缓存（如 Monitor Eye 会话缓存 `monitor-session-*.json` 与验证码图片 `monitor-captcha-*.jpg`）。
 
 ### 2.2 config.json：全局配置
 
@@ -90,6 +91,8 @@ cosmic-dev-helper/
 | `appSecret`   | string | 否   | 环境级应用密钥，覆盖全局 `appSecret`                                   |
 | `tenantid`    | string | 是   | 租户 ID                                                                |
 | `accountId`   | string | 是   | 账套 ID                                                                |
+| `monitor_user` | string | 否   | Monitor Eye 登录用户；仅 `monitor` 命令使用，独立于苍穹应用 `user`     |
+| `monitor_password` | string | 否 | Monitor Eye 登录密码；仅 `monitor` 命令使用，列表与查看默认隐藏        |
 | `lib_dir`     | string | 否   | JAR 根目录，建议使用绝对路径；支持 `/` 分隔符                          |
 
 示例：
@@ -106,6 +109,8 @@ cosmic-dev-helper/
     "appSecret": "<应用密钥>",
     "tenantid": "<租户ID>",
     "accountId": "<账套ID>",
+    "monitor_user": "<Monitor Eye 登录用户>",
+    "monitor_password": "<Monitor Eye 登录密码>",
     "lib_dir": "D:/Kingdee/Project/example/lib"
   }
 ]
@@ -149,10 +154,10 @@ cosmic-dev-helper/
 ### 3.1 命令基本格式
 
 ```bash
-cosmic-dev-helper <module> <action> [options]
+cosmic-dev-tool <module> <action> [options]
 ```
 
-模块：`env`、`workspace`、`metadata`、`sql`、`lib`。
+模块：`env`、`workspace`、`metadata`、`sql`、`lib`、`monitor`。
 
 ### 3.2 参数命名
 
@@ -311,10 +316,10 @@ cosmic-dev-helper <module> <action> [options]
 
 ### 5.2 初始化配置
 
-在 `cosmic-dev-helper.exe` 所在目录的 `config/` 下创建 `config.json`、`environments.json` 和 `workspaces-registry.json`。
+在 `cosmic-dev-tool.exe` 所在目录的 `config/` 下创建 `config.json`、`environments.json` 和 `workspaces-registry.json`。
 
 ```bash
-cosmic-dev-helper env init
+cosmic-dev-tool env init
 ```
 
 成功结果示例：
@@ -337,7 +342,7 @@ cosmic-dev-helper env init
 ### 5.3 列出环境
 
 ```bash
-cosmic-dev-helper env list
+cosmic-dev-tool env list
 ```
 
 `data.environments` 返回环境配置列表。原始示例包含 `id`、`name`、`domain`、`sql_api_url`、凭据、租户、账套及 `lib_dir` 等字段。
@@ -345,7 +350,7 @@ cosmic-dev-helper env list
 ### 5.4 查询环境
 
 ```bash
-cosmic-dev-helper env show --id demo_uat
+cosmic-dev-tool env show --id demo_uat
 ```
 
 返回指定环境的完整配置对象，结构与 `environments.json` 中对应元素一致。
@@ -353,7 +358,7 @@ cosmic-dev-helper env show --id demo_uat
 ### 5.5 新增或更新环境
 
 ```bash
-cosmic-dev-helper env add \
+cosmic-dev-tool env add \
   --id demo_uat \
   --name "示例UAT" \
   --domain "https://example.com/ierp" \
@@ -377,7 +382,7 @@ cosmic-dev-helper env add \
 ### 5.6 环境验证
 
 ```bash
-cosmic-dev-helper env test --id demo_uat
+cosmic-dev-tool env test --id demo_uat
 ```
 
 当前验证流程包含：
@@ -417,7 +422,7 @@ cosmic-dev-helper env test --id demo_uat
 命令：
 
 ```bash
-cosmic-dev-helper env remove --id demo_uat
+cosmic-dev-tool env remove --id demo_uat
 ```
 
 成功结果示例：
@@ -450,7 +455,7 @@ cosmic-dev-helper env remove --id demo_uat
 命令：
 
 ```bash
-cosmic-dev-helper env default --id demo_uat
+cosmic-dev-tool env default --id demo_uat
 ```
 
 成功结果示例：
@@ -490,7 +495,7 @@ cosmic-dev-helper env default --id demo_uat
 ### 6.2 列出工作区
 
 ```bash
-cosmic-dev-helper workspace list
+cosmic-dev-tool workspace list
 ```
 
 返回 `data.workspaces`，每项包含环境 `id` 和本地项目 `path`。
@@ -498,7 +503,7 @@ cosmic-dev-helper workspace list
 ### 6.3 查询工作区
 
 ```bash
-cosmic-dev-helper workspace show --path "D:/Kingdee/Projects/demo/app"
+cosmic-dev-tool workspace show --path "D:/Kingdee/Projects/demo/app"
 ```
 
 返回该路径对应的工作区信息及关联环境 ID。
@@ -506,7 +511,7 @@ cosmic-dev-helper workspace show --path "D:/Kingdee/Projects/demo/app"
 ### 6.4 新增或更新工作区
 
 ```bash
-cosmic-dev-helper workspace add \
+cosmic-dev-tool workspace add \
   --id demo_uat \
   --path "D:/Kingdee/Projects/demo/app"
 ```
@@ -520,7 +525,7 @@ cosmic-dev-helper workspace add \
 命令：
 
 ```bash
-cosmic-dev-helper workspace remove --path "D:/Kingdee/Projects/demo/app"
+cosmic-dev-tool workspace remove --path "D:/Kingdee/Projects/demo/app"
 ```
 
 成功结果示例：
@@ -581,7 +586,7 @@ Metadata 模块只负责获取和解析元数据，保留三个基础命令，�
 ### 7.3 获取表单元数据
 
 ```bash
-cosmic-dev-helper metadata form \
+cosmic-dev-tool metadata form \
   --form pc_devportal_main \
   --env demo_uat
 ```
@@ -601,7 +606,7 @@ cosmic-dev-helper metadata form \
 ### 7.4 获取实体元数据
 
 ```bash
-cosmic-dev-helper metadata entity \
+cosmic-dev-tool metadata entity \
   --entity <实体元数据标识> \
   --env demo_uat
 ```
@@ -621,7 +626,7 @@ cosmic-dev-helper metadata entity \
 ### 7.5 获取本地元数据
 
 ```bash
-cosmic-dev-helper metadata local \
+cosmic-dev-tool metadata local \
   --file "metadata/loca/demo_paybill.dym"
 ```
 
@@ -641,7 +646,7 @@ cosmic-dev-helper metadata local \
 元数据名称或标识的模糊查询由 SQL 模块负责，Metadata 模块不增加搜索命令。优先使用现有预置 SQL：
 
 ```bash
-cosmic-dev-helper sql preset \
+cosmic-dev-tool sql preset \
   --type getMetaInfoByNumberOrNameLike \
   --keyword barcode \
   --env demo_uat
@@ -693,7 +698,7 @@ JSON: 元数据统一JSON结构设计.md
 ### 8.2 自定义 SQL 查询
 
 ```bash
-cosmic-dev-helper sql query \
+cosmic-dev-tool sql query \
   --db-route sys \
   --sql "SELECT fid, fnumber FROM t_sec_user WHERE fid = 1;" \
   --env demo_uat
@@ -717,7 +722,7 @@ cosmic-dev-helper sql query \
 ### 8.2.1 表字段清单查询
 
 ```bash
-cosmic-dev-helper sql columns \
+cosmic-dev-tool sql columns \
   --db-route sys.meta \
   --table t_meta_entitydesign \
   --dialect mysql \
@@ -739,7 +744,7 @@ cosmic-dev-helper sql columns \
 ### 8.3 SQL 文件查询
 
 ```bash
-cosmic-dev-helper sql query \
+cosmic-dev-tool sql query \
   --db-route sys \
   --file "./query.sql" \
   --env demo_uat
@@ -750,7 +755,7 @@ cosmic-dev-helper sql query \
 ### 8.4 预置 SQL 查询
 
 ```bash
-cosmic-dev-helper sql preset \
+cosmic-dev-tool sql preset \
   --type getMetaInfoByNumberOrNameLike \
   --keyword word_barcode_rule \
   --env demo_uat
@@ -805,13 +810,13 @@ cosmic-dev-helper sql preset \
 首次初始化：
 
 ```bash
-cosmic-dev-helper lib init
+cosmic-dev-tool lib init
 ```
 
 删除并重建：
 
 ```bash
-cosmic-dev-helper lib init --force
+cosmic-dev-tool lib init --force
 ```
 
 说明：
@@ -836,7 +841,7 @@ cosmic-dev-helper lib init --force
 ### 9.3 增量同步
 
 ```bash
-cosmic-dev-helper lib sync
+cosmic-dev-tool lib sync
 ```
 
 根据 JAR 文件变化更新索引。建议明确 `jarCount`、`classCount` 在同步结果中的语义：是本次新增/更新数量，还是同步后总量。原始示例无法确认这一点，应在实现和文档中统一定义。
@@ -844,7 +849,7 @@ cosmic-dev-helper lib sync
 ### 9.4 增量同步预览
 
 ```bash
-cosmic-dev-helper lib sync --preview
+cosmic-dev-tool lib sync --preview
 ```
 
 预览差异，不执行实际同步。
@@ -866,14 +871,14 @@ cosmic-dev-helper lib sync --preview
 全限定名查询：
 
 ```bash
-cosmic-dev-helper lib find \
+cosmic-dev-tool lib find \
   --class kd.bos.entity.datamodel.IDataModel
 ```
 
 简单类名查询：
 
 ```bash
-cosmic-dev-helper lib find --class IDataModel
+cosmic-dev-tool lib find --class IDataModel
 ```
 
 结果中的 `data.matches` 为匹配列表，`data.ambiguous` 表示是否存在多个匹配结果。
@@ -898,7 +903,7 @@ cosmic-dev-helper lib find --class IDataModel
 **规划优化：** `lib find` 建议增加可选过滤条件，例如：
 
 ```bash
-cosmic-dev-helper lib find \
+cosmic-dev-tool lib find \
   --class IDataModel \
   --package kd.bos.entity.datamodel \
   --jar-name bos-entity-metadata-8.0.jar
@@ -909,7 +914,7 @@ cosmic-dev-helper lib find \
 规划命令示例：
 
 ```bash
-cosmic-dev-helper lib find \
+cosmic-dev-tool lib find \
   --class IDataModel \
   --package kd.bos.entity.datamodel \
   --jar-name bos-entity-metadata-8.0.jar
@@ -952,7 +957,7 @@ cosmic-dev-helper lib find \
 建议统一命令写法：
 
 ```bash
-cosmic-dev-helper lib source \
+cosmic-dev-tool lib source \
   --jar-name bos-entity-metadata-8.0.jar \
   --class kd.bos.entity.datamodel.IDataModel
 ```
@@ -1036,7 +1041,7 @@ cosmic-dev-helper lib source \
 规划命令示例：
 
 ```bash
-cosmic-dev-helper lib source \
+cosmic-dev-tool lib source \
   --jar-name bos-entity-metadata-8.0.jar \
   --class kd.bos.entity.datamodel.IDataModel \
   --start-line 1 \
@@ -1046,7 +1051,7 @@ cosmic-dev-helper lib source \
 将完整源码写入文件：
 
 ```bash
-cosmic-dev-helper lib source \
+cosmic-dev-tool lib source \
   --jar-name bos-entity-metadata-8.0.jar \
   --class kd.bos.entity.datamodel.IDataModel \
   --output "./output/IDataModel.java"
@@ -1093,7 +1098,7 @@ cosmic-dev-helper lib source \
 命令：
 
 ```bash
-cosmic-dev-helper lib methods --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
+cosmic-dev-tool lib methods --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
 ```
 
 结果示例：
@@ -1128,7 +1133,7 @@ cosmic-dev-helper lib methods --class kd.bos.entity.datamodel.IDataModel --jar-n
 命令：
 
 ```bash
-cosmic-dev-helper lib fields --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
+cosmic-dev-tool lib fields --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
 ```
 
 结果示例：
@@ -1162,7 +1167,7 @@ cosmic-dev-helper lib fields --class kd.bos.entity.datamodel.IDataModel --jar-na
 命令：
 
 ```bash
-cosmic-dev-helper lib hierarchy --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
+cosmic-dev-tool lib hierarchy --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
 ```
 
 结果示例：
@@ -1192,7 +1197,7 @@ cosmic-dev-helper lib hierarchy --class kd.bos.entity.datamodel.IDataModel --jar
 命令：
 
 ```bash
-cosmic-dev-helper lib annotations --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
+cosmic-dev-tool lib annotations --class kd.bos.entity.datamodel.IDataModel --jar-name bos-entity-metadata-8.0.jar
 ```
 
 结果示例：
@@ -1226,7 +1231,7 @@ cosmic-dev-helper lib annotations --class kd.bos.entity.datamodel.IDataModel --j
 命令：
 
 ```bash
-cosmic-dev-helper lib references --class kd.bos.entity.datamodel.IDataModel --direction both
+cosmic-dev-tool lib references --class kd.bos.entity.datamodel.IDataModel --direction both
 ```
 
 结果示例：
@@ -1259,7 +1264,7 @@ cosmic-dev-helper lib references --class kd.bos.entity.datamodel.IDataModel --di
 命令：
 
 ```bash
-cosmic-dev-helper lib dependencies --class kd.bos.entity.datamodel.IDataModel --depth 2
+cosmic-dev-tool lib dependencies --class kd.bos.entity.datamodel.IDataModel --depth 2
 ```
 
 结果示例：
@@ -1307,9 +1312,9 @@ cosmic-dev-helper lib dependencies --class kd.bos.entity.datamodel.IDataModel --
 建议增加：
 
 ```bash
-cosmic-dev-helper version
-cosmic-dev-helper help --json
-cosmic-dev-helper schema
+cosmic-dev-tool version
+cosmic-dev-tool help --json
+cosmic-dev-tool schema
 ```
 
 建议机器可读描述包含：
@@ -1323,3 +1328,76 @@ cosmic-dev-helper schema
 | `resultSchema` | 成功结果结构                             |
 | `errors`       | 可能返回的错误码                         |
 | `examples`     | 标准调用示例                             |
+
+## 11. monitor：Monitor Eye 日志查询
+
+### 11.1 定位与配置
+
+- 服务地址由环境 `domain` 拼接 `/monitor/eye`；`domain` 已含该后缀时不重复拼接。
+- 凭据使用环境中独立的 `monitor_user` / `monitor_password`，不与苍穹应用
+  `user`/`appId`/`appSecret`、token、Cookie 混用；`monitor` 命令不要求应用凭据。
+- 环境选择复用全局规则（`--env` → `COSMIC_ENV` → 工作区 → `defaultEnv` → 唯一环境）。
+- `env add` 支持 `--monitor-user`、`--monitor-password`、`--monitor-password-stdin`；
+  密码来源顺序为 `--monitor-password-stdin` → `--monitor-password` → `COSMIC_MONITOR_PASSWORD`。
+  `env list` 与 `env show` 默认移除 `appSecret` 与 `monitor_password`。
+
+### 11.2 命令总览
+
+| 命令 | 能力 | 状态 |
+| --- | --- | --- |
+| `monitor login` | 登录/复用会话并缓存 | 现有能力 |
+| `monitor query` | 查询日志、关键字回退与自动分析 | 现有能力 |
+| `monitor logout` | 清除当前环境/账号本地会话缓存 | 现有能力 |
+| `monitor status` | 查看缓存及服务端校验状态 | 现有能力 |
+
+`login` / `query` 共用认证参数：`--force-relogin`（别名 `--force`）、`--captcha`、
+`--login-id`、`--captcha-image`、`--no-ocr`（当前无内置 OCR，为兼容开关）。
+
+### 11.3 登录、验证码与会话
+
+- 登录流程：`POST /verifyCode` → `GET /getPublicKey?userName=...`（返回非 JSON 时回退
+  `POST /getPublicKey` 表单）→ RSA-OAEP/SHA-1 加密密码 → `POST /login`；响应须严格
+  `code == 0` 且具备 `monitor-csrf-token` 与认证 Cookie。
+- 验证码由服务端 `verifyCode` 返回的 `enable` 决定；文本写入 Cookie `verifyCode`，登录体
+  `key` 保持空串。当前版本不内置自动 OCR，且绝不等待 stdin：首次需要验证码时返回可恢复错误
+  `MONITOR_CAPTCHA_REQUIRED`（exit 3），`details` 保留完成两步登录所需的 `loginId`、
+  `captchaImage` 路径与 `captchaRequired`；人工识别后带 `--captcha` 与 `--login-id` 重跑。
+- 会话缓存路径 `<tool_dir>/db/monitor-session-{env_id}-{userHash}.json`，按环境、base URL、
+  用户名隔离，版本化，TTL 1800 秒；复用前调用 `/user/info`（失败回退 `/hasToken`）向服务端校验。
+- 并发登录通过环境级文件锁串行；写入采用原子替换。Cookie、CSRF、RSA 密文、密码、
+  验证码图片内容与会话缓存内容不得写入日志、stdout、stderr、错误 details（验证码错误信封除外）。
+
+### 11.4 日志查询
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--trace-id`（别名 `--trace`） | 无 | TraceId |
+| `--keyword` | 无 | 关键字；服务端无命中时去关键字重查并本地过滤 |
+| `--start-time` | 无 | 本地时间 UTC+8，`YYYY-MM-DD HH:MM:SS` |
+| `--hours` | `1.0` | 最近 n 小时，支持小数，> 0 |
+| `--size` | `5000` | 服务端返回上限，> 0 |
+| `--raw` | 不附带 | 输出前 n 条原始记录 |
+
+- 请求体字段顺序固定：`time, traceId, size, keyword, appName, instanceId, tenantId, level,
+  ip, className, methodName, opKey, opMethod, appId, accountId, formId, formName, userID,
+  userName, datasource, slowQuery:false`；时间窗口为 UTC ISO-8601（`.000Z`）。
+- 端点 `/logQuery`，HTTP 404 时回退 `/logQuery/query`。
+- HTTP 401/403、认证重定向或业务码 `50009`/`401`/`403`/`301` 时清除缓存、自动重登一次并重试；
+  二次鉴权失败返回 `MONITOR_SESSION_EXPIRED`，不无限循环。
+- 关键字回退：首次带关键字无结果时去关键字重查，完整序列化记录小写子串匹配；输出
+  `keywordFallback=true`、`serverRecordCount`、`recordCount`；第二次请求失败返回
+  `MONITOR_KEYWORD_FALLBACK_FAILED`（exit 4）。
+- 响应 `data` 支持数组、`{records:[]}`、`{data:[]}`；未知字段在原始记录中保留。
+
+### 11.5 自动分析与输出
+
+- `analysis` 与既有 Python 契约一致：`total`、`trace_id`、`errors[]`、`business_errors[]`、
+  `sqls[]`（按耗时降序）、`build_trees[]`、`context`、`summary`（9 项摘要）。
+- `query` 的 `data`：`env`、`monitorUrl`、`username`、`traceId`、`keyword`、`timeRange`、
+  `sessionReused`、`sessionRelogged`、`recordCount`、`serverRecordCount`、`keywordFallback`、
+  `rawReturned`、`analysis`，以及 `--raw > 0` 时的 `records`。
+- 错误类别：`MONITOR_CONFIG_MISSING`/`MONITOR_AUTH_FAILED`/`MONITOR_CAPTCHA_REQUIRED`/
+  `MONITOR_SESSION_EXPIRED`/`MONITOR_LOGIN_IN_PROGRESS`（exit 3），
+  `MONITOR_QUERY_FAILED`/`MONITOR_KEYWORD_FALLBACK_FAILED`（exit 4），
+  `MONITOR_RESPONSE_INVALID`/`MONITOR_SESSION_IO_FAILED`（exit 5），
+  `CONFIG_INVALID_MONITOR_USER`/`CONFIG_INVALID_MONITOR_PASSWORD`（exit 2）。

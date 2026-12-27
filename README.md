@@ -1,11 +1,11 @@
-# cosmic-dev-helper-tool
+# cosmic-dev-tool
 
-金蝶云苍穹开发辅助工具：环境验证、元数据获取、只读 SQL 查询与 Lib 源码检索。
+金蝶云苍穹开发辅助工具：环境验证、元数据获取、只读 SQL 查询、Lib 源码检索与 Monitor Eye 日志查询。
 
 > **平台限制：仅支持 Windows 10/11 x64。** 工具使用 Windows 路径与进程语义，
 > 不提供 Linux/macOS 支持。
 
-完整使用说明见 [docs/cosmic-dev-helper使用文档.md](docs/cosmic-dev-helper使用文档.md)。
+完整使用说明见 [docs/cosmic-dev-tool使用文档.md](docs/cosmic-dev-tool使用文档.md)。
 
 ## 构建
 
@@ -18,27 +18,27 @@ $env:PATH = "C:\path\to\mingw64\bin;$env:PATH"
 cargo build --release
 ```
 
-产物：`target/release/cosmic-dev-helper.exe`。也可用 `cargo run -- <args>` 调试。
-发布二进制校验和可使用 Git Bash 的 `sha256sum target/release/cosmic-dev-helper.exe` 生成。
+产物：`target/release/cosmic-dev-tool.exe`。也可用 `cargo run -- <args>` 调试。
+发布二进制校验和可使用 Git Bash 的 `sha256sum target/release/cosmic-dev-tool.exe` 生成。
 
 ## 安装目录
 
 发布包仅包含程序与说明文档：
 
 ```text
-cosmic-dev-helper/
-├── cosmic-dev-helper.exe
-├── cosmic-dev-helper使用文档.md
+cosmic-dev-tool/
+├── cosmic-dev-tool.exe
+├── cosmic-dev-tool使用文档.md
 ├── LICENSE
 └── THIRD-PARTY-NOTICES.md
 ```
 
 `config/` 与 `db/` 不随发布包分发，由命令按需生成：
 
-- `cosmic-dev-helper env init` 在工具目录生成 `config/` 及三份配置文件；
-- `cosmic-dev-helper lib init` 按环境创建 `db/{env_id}-lib.db`。
+- `cosmic-dev-tool env init` 在工具目录生成 `config/` 及三份配置文件；
+- `cosmic-dev-tool lib init` 按环境创建 `db/{env_id}-lib.db`。
 
-以下命令示例用 `cosmic-dev-helper` 代表 `cosmic-dev-helper.exe`（未加入 PATH 时写 `.\cosmic-dev-helper.exe`）。
+以下命令示例用 `cosmic-dev-tool` 代表 `cosmic-dev-tool.exe`（未加入 PATH 时写 `.\cosmic-dev-tool.exe`）。
 
 ## 配置
 
@@ -48,25 +48,27 @@ cosmic-dev-helper/
 | 文件 | 用途 |
 |---|---|
 | `config/config.json` | 全局：user/appId/appSecret、默认环境、线程数、超时、javaPath；可选 `cfrJar` 覆盖内置 CFR |
-| `config/environments.json` | 环境列表：id/name/domain/sql_api_url/tenantid/accountId/lib_dir |
+| `config/environments.json` | 环境列表：id/name/domain/sql_api_url/tenantid/accountId/lib_dir；Monitor Eye 登录需 `monitor_user`/`monitor_password` |
 | `config/workspaces-registry.json` | 环境 id ↔ 本地项目工作区路径 |
 
 仓库只提交 `config/*.example.json`；实际配置被 `.gitignore` 忽略，请复制示例后填写。
-`appSecret` 允许以明文存放在本地配置中，但**不会**出现在日志与 stdout；
-`env show` 默认隐藏 `appSecret`，仅显式传入 `--show-secrets` 时才回显。
-新增环境推荐通过标准输入或环境变量提供密钥，避免密钥进入 shell 历史：
+`appSecret` 与 `monitor_password` 允许以明文存放在本地配置中，但**不会**出现在日志、stdout 与 stderr；
+`env list` 与 `env show` 默认隐藏 `appSecret`/`monitor_password`，仅 `env show --show-secrets`
+时才回显。新增环境推荐通过标准输入或环境变量提供密钥，避免密钥进入 shell 历史：
 
 ```powershell
-Get-Content secret.txt | cosmic-dev-helper env add --app-secret-stdin ...   # 或设置 COSMIC_APP_SECRET
+Get-Content secret.txt | cosmic-dev-tool env add --app-secret-stdin ...   # 或设置 COSMIC_APP_SECRET
+Get-Content monitor.txt | cosmic-dev-tool env add --monitor-password-stdin ...   # 或设置 COSMIC_MONITOR_PASSWORD
 ```
 
-`env add` 应用密钥来源顺序：`--app-secret-stdin` → `--app-secret`（不推荐，仅兼容）→ `COSMIC_APP_SECRET`。
+`env add` 应用密钥来源顺序：`--app-secret-stdin` → `--app-secret`（不推荐，仅兼容）→ `COSMIC_APP_SECRET`；
+Monitor Eye 密码顺序：`--monitor-password-stdin` → `--monitor-password`（不推荐，仅兼容）→ `COSMIC_MONITOR_PASSWORD`。
 
 ```powershell
 copy config\config.example.json config\config.json
 copy config\environments.example.json config\environments.json
 copy config\workspaces-registry.example.json config\workspaces-registry.json
-cosmic-dev-helper env test --id demo_uat
+cosmic-dev-tool env test --id demo_uat
 ```
 
 环境选择优先级：`--env` → `COSMIC_ENV` → 工作区（`--workspace`/`COSMIC_WORKSPACE`）
@@ -77,11 +79,12 @@ cosmic-dev-helper env test --id demo_uat
 ## 命令
 
 ```text
-cosmic-dev-helper env init|add|list|show|test
-cosmic-dev-helper workspace list|show|add
-cosmic-dev-helper metadata form|entity|local
-cosmic-dev-helper sql query|columns|preset
-cosmic-dev-helper lib init|sync|find|source
+cosmic-dev-tool env init|add|list|show|test
+cosmic-dev-tool workspace list|show|add
+cosmic-dev-tool metadata form|entity|local
+cosmic-dev-tool sql query|columns|preset
+cosmic-dev-tool lib init|sync|find|source
+cosmic-dev-tool monitor login|query|logout|status
 ```
 
 - `metadata` 提供三个命令：`form`/`entity`（远程，必须显式传入 `--env` 或
@@ -99,6 +102,14 @@ cosmic-dev-helper lib init|sync|find|source
   路由问题 `SQL_API_ERROR`、表/列或语法问题 `SQL_EXECUTION_FAILED`、
   权限问题 `SQL_PERMISSION_DENIED`、KSQL 限制拒绝映射为 `SQL_REJECTED`（exit 7）。
 - `lib` 需要环境配置 `lib_dir`；`lib source` 顺序：项目源码 → 缓存 → sources.jar → 内置 CFR（反编译需要本机 Java；可用 `cfrJar` 指向外部 CFR）。
+- `monitor` 按环境配置的 `domain` 拼接 `/monitor/eye`，使用 `monitor_user`/`monitor_password`
+  登录 Monitor Eye（独立于苍穹应用凭据）；`login`/`query` 默认复用有效会话缓存（30 分钟 TTL，
+  使用前向服务端校验），`--force-relogin` 强制重登。服务端启用验证码时返回
+  `MONITOR_CAPTCHA_REQUIRED`（exit 3）并保存验证码图片到 `db/monitor-captcha-<env>.jpg`；
+  当前版本未内置 OCR，需人工查看图片后通过 `--captcha <文本> --login-id <loginId>` 完成登录，
+  命令不会等待 stdin。`query` 默认查最近 1 小时，`--start-time` 使用本地 UTC+8；
+  服务端关键字无命中时会去掉关键字重查并在本地做大小写不敏感过滤（`keywordFallback=true`）；
+  自动进行 ERROR/业务报错/慢 SQL/BuildTree/耗时摘要分析，`--raw N` 可附带前 N 条原始记录。
 - `env remove/default`、`workspace remove/scan`、`lib methods/fields/hierarchy/references/
   annotations/dependencies` 为设计文档保留的规划能力，当前返回
   `COMMAND_NOT_IMPLEMENTED`（exit 2）。
@@ -119,7 +130,7 @@ cosmic-dev-helper lib init|sync|find|source
 ## 日志与安全
 
 - 日志文件：`<tool_dir>/logs/cosmic.log`（默认只写 warn/error，`--verbose` 提升到 debug）。
-- token、Cookie、appSecret、SQL 结果行与源码不会写入日志。
+- token、Cookie、appSecret、monitor_password、Monitor Eye 会话/CSRF/验证码文本与 SQL 结果行不会写入日志与 stdout（可恢复的验证码错误信封仅保留完成两步登录所需的 loginId 与图片路径）。
 - SQL 文本仅在 `--verbose` 调试日志中出现，且截断到 2KB。
 - 不提供跳过 TLS 校验的选项；HTTP 仅用于本地回环地址（其余会告警）。
 
@@ -133,9 +144,10 @@ cargo test --workspace --all-targets
 
 测试使用 `metadata/` 下的合成 fixtures，不依赖真实环境或客户元数据。
 真实环境冒烟测试不在默认测试内，需自行准备 `demo_uat` 配置后运行
-`cosmic-dev-helper env test --id demo_uat`。CI 配置见 `.github/workflows/ci.yml`。
+`cosmic-dev-tool env test --id demo_uat`。CI 配置见 `.github/workflows/ci.yml`。
 
 ## 许可证与第三方组件
 
 - 本项目采用 [MIT License](LICENSE)。
 - 内嵌 CFR 0.152 反编译器的许可与声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- Monitor Eye 模块使用 `rsa`、`sha1`、`base64`、`rand`、`regex`、`html-escape` 等 Rust 依赖，许可信息同见该文件。

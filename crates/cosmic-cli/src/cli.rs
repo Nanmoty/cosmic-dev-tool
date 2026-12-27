@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-/// cosmic-dev-helper 命令行。
+/// cosmic-dev-tool 命令行。
 #[derive(Parser, Clone)]
 #[command(
-    name = "cosmic-dev-helper",
+    name = "cosmic-dev-tool",
     version,
-    about = "苍穹开发辅助工具：环境、工作区、元数据、SQL 与 Lib 源码",
+    about = "苍穹开发辅助工具：环境、工作区、元数据、SQL、Lib 源码与 Monitor Eye 日志",
     disable_help_subcommand = true
 )]
 /// 命令行全局参数与子命令。
@@ -56,6 +56,8 @@ pub enum Command {
     Sql(SqlCmd),
     /// Lib。
     Lib(LibCmd),
+    /// Monitor Eye 日志查询。
+    Monitor(MonitorCmd),
 }
 
 /// `env` 子命令。
@@ -76,12 +78,12 @@ pub enum EnvAction {
     Add(EnvAddArgs),
     /// 列出环境。
     List,
-    /// 显示环境配置（默认脱敏 appSecret）。
+    /// 显示环境配置（默认脱敏 appSecret 与 monitor_password）。
     Show {
         /// 环境 id。
         #[arg(long)]
         id: String,
-        /// 在输出中显示明文 appSecret（注意终端共享风险）。
+        /// 在输出中显示明文 appSecret 与 monitor_password（注意终端共享风险）。
         #[arg(long = "show-secrets")]
         show_secrets: bool,
     },
@@ -136,6 +138,16 @@ pub struct EnvAddArgs {
     /// 登录用户。
     #[arg(long)]
     pub user: Option<String>,
+    /// Monitor Eye 登录用户（与苍穹应用 user 区分）。
+    #[arg(long = "monitor-user")]
+    pub monitor_user: Option<String>,
+    /// Monitor Eye 登录密码（不推荐：可能被进程列表与 shell 历史记录；优先使用
+    /// `--monitor-password-stdin` 或环境变量 `COSMIC_MONITOR_PASSWORD`）。
+    #[arg(long = "monitor-password", value_name = "secret")]
+    pub monitor_password: Option<String>,
+    /// 从标准输入读取 Monitor Eye 密码（读取到 EOF 后去除首尾空白）。
+    #[arg(long = "monitor-password-stdin", conflicts_with = "monitor_password")]
+    pub monitor_password_stdin: bool,
     /// SQL API 路径。
     #[arg(long = "sql-api-url")]
     pub sql_api_url: Option<String>,
@@ -433,6 +445,81 @@ pub struct LibClassQueryArgs {
     pub jar_name: Option<String>,
 }
 
+/// `monitor` 子命令。
+#[derive(Args, Clone)]
+pub struct MonitorCmd {
+    /// 操作。
+    #[command(subcommand)]
+    pub action: MonitorAction,
+}
+
+/// `monitor` 操作。
+#[derive(Subcommand, Clone)]
+pub enum MonitorAction {
+    /// 登录并建立会话（默认复用有效缓存）。
+    Login(MonitorLoginArgs),
+    /// 查询 Monitor Eye 日志并自动分析。
+    Query(MonitorQueryArgs),
+    /// 清除当前环境/账号的本地会话缓存。
+    Logout,
+    /// 查看当前环境/账号的会话状态。
+    Status,
+}
+
+/// Monitor Eye 认证与验证码通用参数。
+#[derive(Args, Clone, Default)]
+pub struct MonitorAuthArgs {
+    /// 忽略当前会话缓存并强制重新登录。
+    #[arg(long = "force-relogin", alias = "force")]
+    pub force_relogin: bool,
+    /// 人工识别的验证码文本（服务端启用验证码且已获取图片时使用）。
+    #[arg(long)]
+    pub captcha: Option<String>,
+    /// 验证码对应的 loginId（与 --captcha 联用；缺省使用本次 verifyCode 返回值）。
+    #[arg(long = "login-id")]
+    pub login_id: Option<String>,
+    /// 验证码图片保存路径（缺省 <工具目录>/db/monitor-captcha-<env>.jpg）。
+    #[arg(long = "captcha-image", value_name = "path")]
+    pub captcha_image: Option<PathBuf>,
+    /// 禁用自动 OCR，直接进入人工验证码流程（当前版本未内置 OCR 引擎，始终为人工流程）。
+    #[arg(long = "no-ocr")]
+    pub no_ocr: bool,
+}
+
+/// `monitor login` 参数。
+#[derive(Args, Clone)]
+pub struct MonitorLoginArgs {
+    /// 认证与验证码参数。
+    #[command(flatten)]
+    pub auth: MonitorAuthArgs,
+}
+
+/// `monitor query` 参数。
+#[derive(Args, Clone)]
+pub struct MonitorQueryArgs {
+    /// 认证与验证码参数。
+    #[command(flatten)]
+    pub auth: MonitorAuthArgs,
+    /// Monitor Eye TraceId。
+    #[arg(long = "trace-id", alias = "trace")]
+    pub trace_id: Option<String>,
+    /// 关键字（服务端无命中时去掉关键字重查并在本地做大小写不敏感过滤）。
+    #[arg(long)]
+    pub keyword: Option<String>,
+    /// 开始时间（本地时间 UTC+8，格式 `YYYY-MM-DD HH:MM:SS`）。
+    #[arg(long = "start-time", value_name = "time")]
+    pub start_time: Option<String>,
+    /// 未指定开始时间时查询最近多少小时，支持小数。
+    #[arg(long, default_value_t = 1.0)]
+    pub hours: f64,
+    /// 服务端最大返回记录数。
+    #[arg(long, default_value_t = 5000)]
+    pub size: usize,
+    /// 在输出中附带前 N 条原始日志记录（0 表示不附带）。
+    #[arg(long, value_name = "n")]
+    pub raw: Option<usize>,
+}
+
 /// 命令名（用于 execution.command）。
 pub fn command_name(command: &Command) -> &'static str {
     match command {
@@ -473,6 +560,12 @@ pub fn command_name(command: &Command) -> &'static str {
             LibAction::References(_) => "lib.references",
             LibAction::Annotations(_) => "lib.annotations",
             LibAction::Dependencies(_) => "lib.dependencies",
+        },
+        Command::Monitor(cmd) => match cmd.action {
+            MonitorAction::Login(_) => "monitor.login",
+            MonitorAction::Query(_) => "monitor.query",
+            MonitorAction::Logout => "monitor.logout",
+            MonitorAction::Status => "monitor.status",
         },
     }
 }

@@ -5,11 +5,12 @@ members = [
     "crates/cosmic-common",
     "crates/cosmic-metadata",
     "crates/cosmic-sql",
+    "crates/cosmic-monitor",
     "crates/cosmic-lib",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100.0"
 
@@ -28,3 +29,9 @@ tempfile = "3"
 chrono = "0.4"
 ulid = "3"
 clap = { version = "4", features = ["derive"] }
+rsa = { version = "0.9", features = ["sha1"] }
+sha1 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+regex = "1"
+html-escape = "0.3"

@@ -128,6 +128,21 @@ pub fn log_file_path(tool_dir: &Path) -> PathBuf {
     tool_dir.join("logs").join("cosmic.log")
 }
 
+/// Monitor Eye 会话缓存路径：`<tool_dir>/db/monitor-session-{env_id}-{userHash}.json`。
+pub fn monitor_session_path(tool_dir: &Path, env_id: &str, username: &str) -> PathBuf {
+    let user_hash = &crate::utils::sha256_hex(username.as_bytes())[..12];
+    tool_dir
+        .join("db")
+        .join(format!("monitor-session-{env_id}-{user_hash}.json"))
+}
+
+/// Monitor Eye 验证码图片默认保存路径：`<tool_dir>/db/monitor-captcha-{env_id}.jpg`。
+pub fn monitor_captcha_path(tool_dir: &Path, env_id: &str) -> PathBuf {
+    tool_dir
+        .join("db")
+        .join(format!("monitor-captcha-{env_id}.jpg"))
+}
+
 /// 将相对路径按 `base` 展开为绝对路径；绝对路径原样返回。
 pub fn resolve_against(base: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -181,5 +196,17 @@ mod tests {
     fn db_path_uses_env_id() {
         let path = lib_db_path(Path::new("C:/tool"), "demo_uat");
         assert!(path.ends_with("db/demo_uat-lib.db"));
+    }
+
+    #[test]
+    fn monitor_paths_are_isolated_by_env_and_user() {
+        let first = monitor_session_path(Path::new("C:/tool"), "demo_uat", "admin");
+        let second = monitor_session_path(Path::new("C:/tool"), "demo_uat", "other");
+        assert!(first.ends_with("db/monitor-session-demo_uat-8c6976e5b541.json"));
+        assert_ne!(first, second);
+        assert!(
+            monitor_captcha_path(Path::new("C:/tool"), "demo_uat")
+                .ends_with("db/monitor-captcha-demo_uat.jpg")
+        );
     }
 }
