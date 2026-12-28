@@ -16,8 +16,8 @@ use cosmic_sql::{CosmicSqlClient, guard_read_only};
 
 use crate::cli::{Cli, EntityArgs, FormArgs, FormatArg, LocalFileArgs, MetadataAction};
 use crate::context::{
-    EnvContext, OutputBody, RunOutput, Runtime, Setup, display_path, resolve_environment,
-    write_bytes,
+    EnvContext, OutputBody, RunOutput, Runtime, Setup, display_path, open_auth,
+    resolve_environment, write_bytes,
 };
 
 /// `metadata` 命令入口。
@@ -36,7 +36,7 @@ fn form(runtime: Runtime, cli: &Cli, args: FormArgs) -> Result<RunOutput, Cosmic
     require_remote_target(cli)?;
     let setup = Setup::load(runtime, cli, true)?;
     let ctx = resolve_env(cli, &setup)?;
-    let auth = ctx.attach(AuthSession::new(&ctx.effective))?;
+    let auth = ctx.attach(open_auth(cli, &ctx.effective, &setup.runtime.tool_dir))?;
     let online = OnlineMetadata::new(&auth, &ctx.effective.domain);
 
     let fetched = ctx.attach(online.fetch_form(&args.form))?;
@@ -163,7 +163,7 @@ fn entity(runtime: Runtime, cli: &Cli, args: EntityArgs) -> Result<RunOutput, Co
     require_remote_target(cli)?;
     let setup = Setup::load(runtime, cli, true)?;
     let ctx = resolve_env(cli, &setup)?;
-    let auth = ctx.attach(AuthSession::new(&ctx.effective))?;
+    let auth = ctx.attach(open_auth(cli, &ctx.effective, &setup.runtime.tool_dir))?;
     let online = OnlineMetadata::new(&auth, &ctx.effective.domain);
 
     let fetched = ctx.attach(online.fetch_entity(&args.entity))?;

@@ -81,8 +81,13 @@ pub fn load_session(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SessionLoad::Missing,
         Err(_) => return SessionLoad::Corrupt,
     };
-    let bytes = cosmic_common::fsutil::strip_utf8_bom(&bytes);
-    let Ok(cache) = serde_json::from_slice::<SessionCacheFile>(bytes) else {
+    let raw = cosmic_common::fsutil::strip_utf8_bom(&bytes).to_vec();
+    // 新格式为 DPAPI/本机密钥加密信封；兼容读取旧版明文 JSON 并立即迁移为密文。
+    let (plaintext, legacy_plaintext) = match cosmic_common::credentials::open_bytes(&raw) {
+        Ok(plaintext) => (plaintext, false),
+        Err(_) => (raw, true),
+    };
+    let Ok(cache) = serde_json::from_slice::<SessionCacheFile>(&plaintext) else {
         return SessionLoad::Corrupt;
     };
     if cache.version != SESSION_CACHE_VERSION
@@ -99,14 +104,18 @@ pub fn load_session(
     if !(-SESSION_TTL_SECONDS..=SESSION_TTL_SECONDS).contains(&age) {
         return SessionLoad::Expired;
     }
-    SessionLoad::Fresh(MonitorSession {
+    let session = MonitorSession {
         env_id: cache.env_id,
         base_url: cache.base_url,
         username: cache.username,
         cookies: cache.cookies,
         csrf_token: cache.csrf_token,
         created_at: cache.created_at,
-    })
+    };
+    if legacy_plaintext {
+        let _ = save_session(tool_dir, &session);
+    }
+    SessionLoad::Fresh(session)
 }
 
 /// 保存会话缓存（原子写入；失败由调用方决定是否告警）。
@@ -125,8 +134,9 @@ pub fn save_session(tool_dir: &Path, session: &MonitorSession) -> std::io::Resul
         csrf_token: session.csrf_token.clone(),
         created_at: session.created_at,
     };
-    let mut text = serde_json::to_string_pretty(&cache)?;
-    text.push('\n');
+    let plaintext = serde_json::to_vec_pretty(&cache)?;
+    let sealed = cosmic_common::credentials::seal_bytes(tool_dir, &plaintext)
+        .map_err(|err| std::io::Error::other(err.message))?;
     let temp_path = dir.join(format!(
         ".monitor-session.tmp.{}.{}",
         std::process::id(),
@@ -141,7 +151,7 @@ pub fn save_session(tool_dir: &Path, session: &MonitorSession) -> std::io::Resul
             options.mode(0o600);
         }
         let mut file = options.open(&temp_path)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(&sealed)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -362,6 +372,39 @@ mod tests {
         assert!(!clear_session_cache(dir.path(), "demo_uat", "other").expect("clear"));
         assert!(clear_session_cache(dir.path(), "demo_uat", "admin").expect("clear"));
         assert!(!clear_session_cache(dir.path(), "demo_uat", "admin").expect("clear again"));
+    }
+
+    #[test]
+    fn cache_is_encrypted_and_legacy_plaintext_is_migrated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = sample_session();
+        save_session(dir.path(), &session).expect("save");
+        let path = paths::monitor_session_path(dir.path(), "demo_uat", "admin");
+        let stored = fs::read_to_string(&path).expect("read cache");
+        assert!(!stored.contains("KERPSESSIONID"));
+        assert!(!stored.contains("csrf-token"));
+        assert!(!stored.contains("\"cookies\""));
+
+        // 写入旧版明文缓存，加载时应返回 Fresh 并迁移为密文文件。
+        fs::remove_file(&path).expect("remove encrypted cache");
+        let legacy = json!({
+            "version": SESSION_CACHE_VERSION,
+            "env_id": "demo_uat",
+            "base_url": session.base_url,
+            "username": "admin",
+            "cookies": { "KERPSESSIONID": "abc" },
+            "csrf_token": "csrf-token",
+            "created_at": 1_000,
+        });
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(&path, serde_json::to_vec(&legacy).expect("legacy json")).expect("write legacy");
+        assert!(matches!(
+            load_session(dir.path(), "demo_uat", &session.base_url, "admin", 1_100),
+            SessionLoad::Fresh(_)
+        ));
+        let migrated = fs::read_to_string(&path).expect("read migrated cache");
+        assert!(!migrated.contains("KERPSESSIONID"));
+        assert!(!migrated.contains("csrf-token"));
     }
 
     #[test]

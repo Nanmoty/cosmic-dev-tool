@@ -5,6 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use cosmic_common::error::CosmicError;
+use cosmic_common::http::HttpOptions;
 use cosmic_common::paths;
 use cosmic_monitor::{
     LogQueryParams, LoginOptions, MonitorClient, analyze_logs, validate_query_params,
@@ -16,26 +17,55 @@ use crate::context::{MonitorContext, RunOutput, Runtime, Setup, resolve_monitor_
 /// `monitor` 命令入口。
 pub fn run(runtime: Runtime, cli: &Cli, action: MonitorAction) -> Result<RunOutput, CosmicError> {
     let setup = Setup::load(runtime, cli, true)?;
-    let ctx = resolve_monitor_environment(cli, setup.bundle()?)?;
+    let ctx = resolve_monitor_environment(cli, setup.bundle()?, &setup.runtime.tool_dir)?;
     let result = match action {
-        MonitorAction::Login(args) => login(&setup, &ctx, &args),
-        MonitorAction::Query(args) => query(&setup, &ctx, &args),
-        MonitorAction::Logout => logout(&setup, &ctx),
-        MonitorAction::Status => status(&setup, &ctx),
+        MonitorAction::Login(args) => login(cli, &setup, &ctx, &args),
+        MonitorAction::Query(args) => query(cli, &setup, &ctx, &args),
+        MonitorAction::Logout => logout(cli, &setup, &ctx),
+        MonitorAction::Status => status(cli, &setup, &ctx),
     };
     let output = ctx.attach(result)?;
     Ok(output.with_env_id(ctx.env_id))
 }
 
-fn client_for(ctx: &MonitorContext, tool_dir: &Path) -> Result<MonitorClient, CosmicError> {
+fn client_for(
+    cli: &Cli,
+    ctx: &MonitorContext,
+    tool_dir: &Path,
+) -> Result<MonitorClient, CosmicError> {
     let environment = &ctx.environment;
-    MonitorClient::new(
+    let http_options = HttpOptions::resolve(
+        cli.proxy.clone().or_else(|| environment.proxy.clone()),
+        cli.cacert.clone().or_else(|| environment.cacert.clone()),
+    )?;
+    let monitor_cookie = cli
+        .monitor_cookie
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("COSMIC_MONITOR_COOKIE")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    let monitor_csrf = cli
+        .monitor_csrf_token
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("COSMIC_MONITOR_CSRF_TOKEN")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    MonitorClient::with_options(
         &environment.monitor_base_url(),
         &ctx.env_id,
         environment.monitor_user.as_deref().unwrap_or(""),
         environment.monitor_password.as_deref().unwrap_or(""),
         tool_dir.to_path_buf(),
         environment.http_timeout_seconds,
+        &http_options,
+        monitor_cookie.as_deref(),
+        monitor_csrf.as_deref(),
     )
 }
 
@@ -52,11 +82,12 @@ fn login_options(auth: &MonitorAuthArgs) -> LoginOptions {
 }
 
 fn login(
+    cli: &Cli,
     setup: &Setup,
     ctx: &MonitorContext,
     args: &MonitorLoginArgs,
 ) -> Result<RunOutput, CosmicError> {
-    let client = client_for(ctx, &setup.runtime.tool_dir)?;
+    let client = client_for(cli, ctx, &setup.runtime.tool_dir)?;
     let outcome = client.login(&login_options(&args.auth))?;
     setup.reporter.debug(
         "monitor.login",
@@ -74,8 +105,8 @@ fn login(
     })))
 }
 
-fn logout(setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError> {
-    let client = client_for(ctx, &setup.runtime.tool_dir)?;
+fn logout(cli: &Cli, setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError> {
+    let client = client_for(cli, ctx, &setup.runtime.tool_dir)?;
     let cleared = client.logout()?;
     setup.reporter.debug(
         "monitor.logout",
@@ -89,8 +120,8 @@ fn logout(setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError>
     })))
 }
 
-fn status(setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError> {
-    let client = client_for(ctx, &setup.runtime.tool_dir)?;
+fn status(cli: &Cli, setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError> {
+    let client = client_for(cli, ctx, &setup.runtime.tool_dir)?;
     let status = client.status();
     setup.reporter.debug(
         "monitor.status",
@@ -110,6 +141,7 @@ fn status(setup: &Setup, ctx: &MonitorContext) -> Result<RunOutput, CosmicError>
 }
 
 fn query(
+    cli: &Cli,
     setup: &Setup,
     ctx: &MonitorContext,
     args: &MonitorQueryArgs,
@@ -124,7 +156,7 @@ fn query(
     validate_query_params(&params)?;
 
     let options = login_options(&args.auth);
-    let client = client_for(ctx, &setup.runtime.tool_dir)?;
+    let client = client_for(cli, ctx, &setup.runtime.tool_dir)?;
     let login_outcome = client.login(&options)?;
     let mut session = login_outcome.session;
     let outcome = client.query_logs(&mut session, &params, &options)?;

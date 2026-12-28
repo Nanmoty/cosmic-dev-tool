@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use cosmic_common::auth::{AuthCliOverrides, AuthOptions, AuthSession};
 use cosmic_common::config::{ConfigBundle, EffectiveEnvironment, MonitorEnvironment};
 use cosmic_common::error::CosmicError;
 use cosmic_common::logging::{LogLevel, Logger};
@@ -63,6 +64,12 @@ impl Setup {
         };
         let logger = Logger::new(&runtime.tool_dir, level, &runtime.request_id);
         let reporter = Reporter::new(cli.quiet || cli.no_progress, cli.verbose, logger);
+        if cli.cookie_file.is_some() {
+            reporter.warning(&cosmic_common::error::Warning::new(
+                "AUTH_COOKIE_FILE_PLAINTEXT",
+                "--cookie-file 以明文读取会话 Cookie；请限制文件权限并在使用后及时清理，推荐使用 `auth import-cookie --stdin` 导入加密凭据库。",
+            ));
+        }
         let bundle = if require_config {
             let files = paths::resolve_config_files(cli.config.as_deref())?;
             let bundle = config::load_config_bundle(files)?;
@@ -155,14 +162,39 @@ pub fn resolve_environment(
 pub fn resolve_monitor_environment(
     cli: &Cli,
     bundle: &ConfigBundle,
+    tool_dir: &Path,
 ) -> Result<MonitorContext, CosmicError> {
     let env_id = select_env_id(cli, bundle)?;
-    let environment = config::effective_monitor_environment(bundle, &env_id)
+    let environment = config::effective_monitor_environment(bundle, &env_id, tool_dir)
         .map_err(|err| err.with_execution_env(env_id.clone()))?;
     Ok(MonitorContext {
         env_id,
         environment,
     })
+}
+
+/// 构建当前进程的鉴权选项（环境变量 + CLI 覆盖）。
+pub fn auth_options(cli: &Cli) -> AuthOptions {
+    let overrides = AuthCliOverrides {
+        cookie: cli.cookie.clone(),
+        cookie_file: cli.cookie_file.clone(),
+        app_token: cli.app_token.clone(),
+        access_token: cli.access_token.clone(),
+        confirm_access_token: cli.confirm_access_token,
+        no_persist: cli.no_persist,
+        proxy: cli.proxy.clone(),
+        cacert: cli.cacert.clone(),
+    };
+    AuthOptions::from_env().apply_cli(&overrides)
+}
+
+/// 基于生效环境与 CLI 鉴权参数创建鉴权会话。
+pub fn open_auth(
+    cli: &Cli,
+    effective: &EffectiveEnvironment,
+    tool_dir: &Path,
+) -> Result<AuthSession, CosmicError> {
+    AuthSession::with_options(effective, auth_options(cli), Some(tool_dir.to_path_buf()))
 }
 
 fn select_env_id(cli: &Cli, bundle: &ConfigBundle) -> Result<String, CosmicError> {

@@ -9,6 +9,47 @@ use serde_json::Value;
 
 use crate::error::{CosmicError, excerpt_bytes};
 use crate::fsutil::strip_utf8_bom;
+use crate::paths;
+
+/// HTTP 客户端可选配置：代理与自定义 CA 证书。
+///
+/// 故意不实现 `Debug`，避免代理 URL 中的凭据被打印。
+#[derive(Clone, Default)]
+pub struct HttpOptions {
+    /// 显式代理地址（`--proxy` / `COSMIC_PROXY` / 配置 `proxy`）。
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书文件（PEM，`--cacert` / `COSMIC_CACERT` / 配置 `cacert`）。
+    pub cacert: Option<std::path::PathBuf>,
+}
+
+impl HttpOptions {
+    /// 解析最终生效的代理与 CA 配置（显式参数优先于环境变量）。
+    pub fn resolve(
+        proxy: Option<String>,
+        cacert: Option<std::path::PathBuf>,
+    ) -> Result<Self, CosmicError> {
+        let proxy = proxy
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| paths::non_empty_env("COSMIC_PROXY"));
+        let cacert =
+            cacert.or_else(|| paths::non_empty_env("COSMIC_CACERT").map(std::path::PathBuf::from));
+        if let Some(raw) = &proxy {
+            let url = reqwest::Url::parse(raw).map_err(|err| {
+                CosmicError::new("CONFIG_INVALID_PROXY", format!("代理地址非法：{err}"))
+                    .with_hint("代理地址需为完整 URL，例如 http://127.0.0.1:8080。")
+            })?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return Err(CosmicError::new(
+                    "CONFIG_INVALID_PROXY",
+                    "代理地址必须是 http/https URL 且包含主机名",
+                )
+                .with_hint("例如 --proxy http://127.0.0.1:8080。"));
+            }
+        }
+        Ok(Self { proxy, cacert })
+    }
+}
 
 /// 固定 User-Agent。
 pub const USER_AGENT: &str = concat!("cosmic-dev-tool/", env!("CARGO_PKG_VERSION"));
@@ -62,15 +103,44 @@ pub struct HttpClient {
 impl HttpClient {
     /// 创建客户端；禁用自动重定向，以便显式处理 302 鉴权失效。
     pub fn new(timeout_seconds: u64) -> Result<Self, CosmicError> {
-        let client = Client::builder()
+        Self::with_options(timeout_seconds, &HttpOptions::default())
+    }
+
+    /// 创建客户端：支持代理（遵循 NO_PROXY）与自定义 CA 证书。
+    pub fn with_options(timeout_seconds: u64, options: &HttpOptions) -> Result<Self, CosmicError> {
+        let mut builder = Client::builder()
             .timeout(Duration::from_secs(timeout_seconds))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(|err| {
-                CosmicError::internal(format!("初始化 HTTP 客户端失败：{err}"))
-                    .with_hint("检查系统证书库与代理设置。")
+            .user_agent(USER_AGENT);
+        if let Some(raw) = &options.proxy {
+            let proxy = reqwest::Proxy::all(raw).map_err(|err| {
+                CosmicError::new("CONFIG_INVALID_PROXY", format!("代理地址不可用：{err}"))
             })?;
+            builder = builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_env()));
+        }
+        if let Some(path) = &options.cacert {
+            let bytes = std::fs::read(path).map_err(|err| {
+                CosmicError::new(
+                    "CONFIG_INVALID_CACERT",
+                    format!("读取 CA 证书失败 {}：{err}", path.display()),
+                )
+                .with_details(serde_json::json!({ "path": path.display().to_string() }))
+                .with_hint("--cacert 需指向 PEM 格式的 CA 证书文件。")
+            })?;
+            let certificate = reqwest::Certificate::from_pem(&bytes).map_err(|err| {
+                CosmicError::new(
+                    "CONFIG_INVALID_CACERT",
+                    format!("解析 CA 证书失败 {}：{err}", path.display()),
+                )
+                .with_details(serde_json::json!({ "path": path.display().to_string() }))
+                .with_hint("--cacert 需指向 PEM 格式的 CA 证书文件。")
+            })?;
+            builder = builder.add_root_certificate(certificate);
+        }
+        let client = builder.build().map_err(|err| {
+            CosmicError::internal(format!("初始化 HTTP 客户端失败：{err}"))
+                .with_hint("检查系统证书库与代理设置。")
+        })?;
         Ok(Self { client })
     }
 

@@ -309,7 +309,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cosmic-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -328,8 +328,9 @@ dependencies = [
 
 [[package]]
 name = "cosmic-common"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "reqwest",
  "serde",
@@ -341,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-lib"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "cosmic-common",
@@ -358,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-metadata"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "cosmic-common",
@@ -370,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-monitor"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -387,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-sql"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cosmic-common",
  "serde",

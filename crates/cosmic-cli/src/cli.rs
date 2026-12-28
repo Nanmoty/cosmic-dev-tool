@@ -41,6 +41,36 @@ pub struct Cli {
     /// 子命令。
     #[command(subcommand)]
     pub command: Command,
+    /// 会话 Cookie（`name=value; ...`；优先级高于环境变量与凭据库）。
+    #[arg(long, global = true, value_name = "cookie")]
+    pub cookie: Option<String>,
+    /// 从文本文件读取会话 Cookie（优先级高于 --cookie）。
+    #[arg(long = "cookie-file", global = true, value_name = "path")]
+    pub cookie_file: Option<PathBuf>,
+    /// 外部 app_token（跳过 getAppToken.do，直接用于 login.do）。
+    #[arg(long = "app-token", global = true, value_name = "token")]
+    pub app_token: Option<String>,
+    /// 外部 access_token（仅调试；需同时提供 --confirm-access-token 或设置 COSMIC_CONFIRM_ACCESS_TOKEN=1）。
+    #[arg(long = "access-token", global = true, value_name = "token")]
+    pub access_token: Option<String>,
+    /// 显式确认使用外部 --access-token / COSMIC_ACCESS_TOKEN 调试令牌。
+    #[arg(long = "confirm-access-token", global = true)]
+    pub confirm_access_token: bool,
+    /// 仅在本次进程内存中使用凭据，不写入凭据库。
+    #[arg(long = "no-persist", global = true)]
+    pub no_persist: bool,
+    /// HTTP(S) 代理地址（优先级高于 COSMIC_PROXY 与 config.json 的 proxy）。
+    #[arg(long, global = true, value_name = "url")]
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书文件（PEM；优先级高于 COSMIC_CACERT 与 config.json 的 cacert）。
+    #[arg(long, global = true, value_name = "path")]
+    pub cacert: Option<PathBuf>,
+    /// Monitor Eye 会话 Cookie（`name=value; ...`；优先级高于 COSMIC_MONITOR_COOKIE）。
+    #[arg(long = "monitor-cookie", global = true, value_name = "cookie")]
+    pub monitor_cookie: Option<String>,
+    /// Monitor Eye CSRF 令牌（优先级高于 COSMIC_MONITOR_CSRF_TOKEN）。
+    #[arg(long = "monitor-csrf-token", global = true, value_name = "token")]
+    pub monitor_csrf_token: Option<String>,
 }
 
 /// 顶级命令。
@@ -58,6 +88,48 @@ pub enum Command {
     Lib(LibCmd),
     /// Monitor Eye 日志查询。
     Monitor(MonitorCmd),
+    /// 会话鉴权凭据管理（状态、清除、导入浏览器会话 Cookie）。
+    Auth(AuthCmd),
+}
+
+/// `auth` 子命令。
+#[derive(Args, Clone)]
+pub struct AuthCmd {
+    /// 操作。
+    #[command(subcommand)]
+    pub action: AuthAction,
+}
+
+/// `auth` 操作。
+#[derive(Subcommand, Clone)]
+pub enum AuthAction {
+    /// 查看当前环境的鉴权方式、会话 Cookie 与令牌缓存状态。
+    Status,
+    /// 清除当前环境在凭据库中缓存的会话 Cookie / app_token / access_token。
+    Clear,
+    /// 导入浏览器会话 Cookie 并加密缓存。
+    ImportCookie(AuthImportCookieArgs),
+}
+
+/// `auth import-cookie` 参数。
+#[derive(Args, Clone)]
+pub struct AuthImportCookieArgs {
+    /// 从标准输入读取 Cookie 头（`name=value; ...`）。
+    #[arg(long, conflicts_with = "from_browser")]
+    pub stdin: bool,
+    /// 只读提取指定浏览器中的 Cookie：edge 或 chrome。
+    #[arg(
+        long = "from-browser",
+        value_name = "browser",
+        conflicts_with = "stdin"
+    )]
+    pub from_browser: Option<String>,
+    /// 显式指定要导入的 Cookie 所属域名（缺省使用环境 domain 的主机名）。
+    #[arg(long, value_name = "host")]
+    pub domain: Option<String>,
+    /// Cookie 过期时间（Unix 秒；缺省不设置本地过期时间）。
+    #[arg(long = "expires-at", value_name = "epoch")]
+    pub expires_at: Option<i64>,
 }
 
 /// `env` 子命令。
@@ -92,6 +164,12 @@ pub enum EnvAction {
         /// 环境 id。
         #[arg(long)]
         id: String,
+    },
+    /// 自助诊断：网关 SSO、证书链、代理链路、鉴权方式与各端点连通性。
+    Doctor {
+        /// 环境 id；缺省按 --env / COSMIC_ENV / 工作区默认环境解析。
+        #[arg(long)]
+        id: Option<String>,
     },
     /// 删除环境（规划能力）。
     Remove {
@@ -157,6 +235,12 @@ pub struct EnvAddArgs {
     /// 设为默认环境。
     #[arg(long = "set-default")]
     pub set_default: bool,
+    /// 凭据库条目键引用（只保存引用，不保存 Cookie 明文）。
+    #[arg(long = "session-cookie-ref")]
+    pub session_cookie_ref: Option<String>,
+    /// 标记该环境预期受 SSO 保护（缺少有效会话 Cookie 时报 AUTH_SESSION_EXPIRED）。
+    #[arg(long = "session-required")]
+    pub session_required: bool,
 }
 
 /// `workspace` 子命令。
@@ -529,6 +613,7 @@ pub fn command_name(command: &Command) -> &'static str {
             EnvAction::List => "env.list",
             EnvAction::Show { .. } => "env.show",
             EnvAction::Test { .. } => "env.test",
+            EnvAction::Doctor { .. } => "env.doctor",
             EnvAction::Remove { .. } => "env.remove",
             EnvAction::Default { .. } => "env.default",
         },
@@ -566,6 +651,11 @@ pub fn command_name(command: &Command) -> &'static str {
             MonitorAction::Query(_) => "monitor.query",
             MonitorAction::Logout => "monitor.logout",
             MonitorAction::Status => "monitor.status",
+        },
+        Command::Auth(cmd) => match cmd.action {
+            AuthAction::Status => "auth.status",
+            AuthAction::Clear => "auth.clear",
+            AuthAction::ImportCookie(_) => "auth.import-cookie",
         },
     }
 }

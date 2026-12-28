@@ -1,197 +1,292 @@
 # cosmic-dev-tool 使用文档
 
-金蝶云苍穹开发辅助工具（Windows x64 命令行）。
+面向金蝶云苍穹（Cosmic）开发者的本地命令行工具，用一个可执行文件完成日常开发链路：
 
-覆盖能力：环境配置与验证、工作区绑定、远程/本地元数据获取（统一 JSON 文档）、
-只读 SQL 查询与预置查询、Lib（JAR）索引检索与源码获取（sources.jar / CFR 反编译）、
-Monitor Eye 日志登录、查询与结构化分析。
+| 能力 | 命令入口 | 典型用途 |
+| --- | --- | --- |
+| 环境接入与连通性验证 | `env` / `workspace` | 登记租户、账号、SQL/Monitor 地址，绑定本地工作区 |
+| SSO 会话鉴权与网关排障 | `auth` / `env doctor` | 导入/查看/清除会话凭据，诊断 SSO 网关、代理、证书与连通性 |
+| 元数据获取与整理 | `metadata` | 拉取表单/实体元数据，输出统一 JSON（可摘要） |
+| 只读 SQL 与表结构查询 | `sql` | 带本地只读守卫的查询、列清单生成、预设查询 |
+| Lib/JAR 类与源码检索 | `lib` | 为本地 JAR 建索引，按类名找类、按类找源码（项目源/缓存/sources.jar/CFR 反编译） |
+| Monitor 日志抓取与分析 | `monitor` | 登录监控平台，按链路/关键字抓日志并汇总错误、慢 SQL、耗时 |
 
-> **平台限制**：仅支持 Windows 10/11 x64。不提供 Linux/macOS 支持。
+设计目标：**单命令、确定性输出、可脚本编排**——stdout 只输出结果信封（JSON，或显式要求的 XML），进度/告警/调试走 stderr，凭据与日志脱敏，写操作可控。
 
----
-
-## 1. 运行要求
-
-| 项目 | 要求 |
-|---|---|
-| 操作系统 | Windows 10/11 x64 |
-| 网络 | 可访问目标苍穹环境（`/ierp` 域名） |
-| Java（可选） | 需反编译（CFR）时要求 `java` 可用；仅 `lib find` / sources.jar 不需要 |
-| CFR（可选） | 已内嵌于 `cosmic-dev-tool.exe`（CFR 0.152）；也可在 `config.json` 用 `cfrJar` 指向外部 CFR 覆盖 |
-
-`lib source` 在无缓存且无 sources.jar 时会把内置 CFR 解压到临时目录执行反编译；
-未配置 `cfrJar` 时不需要单独分发 `cfr.jar`。不配置外部 `cfrJar` 且 `javaPath`
-不可用时，该步骤返回 `DECOMPILER_UNAVAILABLE`，其余功能不受影响。
+- 可执行文件：`cosmic-dev-tool.exe`（随发布包直接提供；放入 `PATH` 后下文示例简写为 `cosmic-dev-tool`）
+- 更细的设计见文末[扩展阅读](#9-扩展阅读)。
 
 ---
 
-## 2. 安装与目录结构
+## 目录
 
-发布包仅包含以下文件：
+1. [快速开始](#1-快速开始)
+2. [运行目录与文件](#2-运行目录与文件)
+3. [配置说明](#3-配置说明)
+4. [通用约定（输出、退出码、日志、重试）](#4-通用约定输出退出码日志重试)
+5. [命令参考](#5-命令参考)
+   - [env 环境配置](#51-env-环境配置)
+   - [workspace 工作区注册表](#52-workspace-工作区注册表)
+   - [metadata 元数据](#53-metadata-元数据)
+   - [sql 只读查询](#54-sql-只读查询)
+   - [lib JAR 索引与源码](#55-lib-jar-索引与源码)
+   - [monitor 日志监控](#56-monitor-日志监控)
+   - [规划中命令](#57-规划中命令planned)
+   - [auth 会话凭据管理](#58-auth-会话凭据管理)
+6. [典型工作流](#6-典型工作流)
+   - [SSO 网关环境接入与排障](#67-sso-网关环境接入与排障)
+7. [错误码速查](#7-错误码速查)
+8. [安全说明](#8-安全说明)
+9. [扩展阅读](#9-扩展阅读)
 
-```
-cosmic-dev-tool/
-├── cosmic-dev-tool.exe
-├── cosmic-dev-tool使用文档.md
-├── LICENSE
-└── THIRD-PARTY-NOTICES.md
-```
+---
 
-- `config/` 不随发布包分发，由 `cosmic-dev-tool env init` 在工具目录生成；
-  也可从源码仓库复制对应的 `*.example.json` 模板并填写实际值。
-- `db/` 不随发布包分发，由 `cosmic-dev-tool lib init` 按环境创建 `db/{env_id}-lib.db`。
+## 1. 快速开始
 
-首次使用时执行初始化生成配置并填写：
+首次使用先初始化配置骨架（只创建缺失文件，不覆盖已有内容）：
 
 ```powershell
 cosmic-dev-tool env init
 ```
 
-以下命令示例使用 `cosmic-dev-tool` 表示 `.\cosmic-dev-tool.exe`；若工具目录已加入 PATH 可直接写 `cosmic-dev-tool`。
+等价于在 `<tool_dir>\config\` 下创建 `config.json`、`environments.json`、`workspaces-registry.json` 三个文件，约定见[第 3 节](#3-配置说明)。
 
-**工具目录解析顺序**：环境变量 `COSMIC_HOME` → 从 `cosmic-dev-tool.exe` 所在目录向上
-查找含 `config/config.json` 的目录 → 可执行文件目录。
+### 1.1 接入一个环境
 
-运行期会在工具目录下自动创建（已在 .gitignore 中忽略）：
+`env add` 会**在保存前完成在线验证**（应用登录 → metadata 表单 `pc_devportal_main` → 配置了 `sql_api_url` 时执行 `SELECT 1`），任一步失败则不落盘。
 
-| 路径 | 用途 |
-|---|---|
-| `config/` | 全局与环境配置（由 `env init` 生成） |
-| `logs/cosmic.log` | 日志（10MB 轮转，保留 5 份） |
-| `db/{env_id}-lib.db` | Lib 索引 SQLite 数据库（按环境隔离，由 `lib init` 生成） |
-| `db/monitor-session-{env_id}-{userHash}.json` | Monitor Eye 会话缓存（按环境与用户隔离，30 分钟 TTL） |
-| `db/monitor-captcha-{env_id}.jpg` | 服务端启用验证码时保存的验证码图片（可用 `--captcha-image` 覆盖） |
+```powershell
+# 先准备只含密钥的临时文件（示例路径），再从 stdin 传入；命令不会弹出输入提示
+Get-Content D:\secrets\app-secret.txt | cosmic-dev-tool env add `
+  --id prod `
+  --name "生产环境" `
+  --domain "https://your-tenant.kingdee.com" `
+  --account-id "your-account-id" `
+  --tenantid "your-tenant-id" `
+  --sql-api-url "/ierp/example/sql-api" `
+  --user "your-username" `
+  --app-id "your-app-id" `
+  --app-secret-stdin
+# 也可以直接 --app-secret（会进入命令历史），或预先导出 COSMIC_APP_SECRET
+```
+
+`--app-secret-stdin` 从标准输入读取到 EOF 并去除首尾空白：管道或重定向均可；在交互终端中直接执行会一直等待输入，需按 `Ctrl+Z` 后回车（Windows）结束输入。使用后请删除明文密钥文件。
+
+**SSO 网关环境**（`getAppToken.do` 被网关 302 拦截、浏览器登录返回非 `/ierp` 地址）无需本地 MITM 代理或临时根证书，使用「应用凭据 + 浏览器会话 Cookie」或「外部 app_token」即可接入：
+
+```powershell
+# 1) 登记环境：env add 保存前需在线验证，因此首次需同时提供会话凭据（cookie 文件或 app_token）
+#    session_cookie_ref 可选，缺省 <env_id>:session
+cosmic-dev-tool env add --id prod --name "生产环境" `
+  --domain "https://your-tenant.example.com/ierp" `
+  --account-id "your-account-id" --tenantid "your-tenant-id" `
+  --user "your-username" --app-id "your-app-id" --app-secret-stdin `
+  --sql-api-url "/ierp/example/sql-api" --session-required `
+  --cookie-file "D:\secrets\cookie.txt"
+
+# 2) 从浏览器只读导入会话 Cookie 到加密凭据库（或粘贴到 stdin）
+cosmic-dev-tool auth import-cookie --env prod --from-browser edge
+Get-Content D:\secrets\cookie.txt | cosmic-dev-tool auth import-cookie --env prod --stdin
+
+# 3) 排障与全链路验证（--verbose 输出逐阶段鉴权 trace）
+cosmic-dev-tool env doctor --env prod
+cosmic-dev-tool env test --id prod --verbose
+```
+
+外部已签发的第三方应用令牌可直接通过 `--app-token` / `COSMIC_APP_TOKEN` 复用，跳过 `getAppToken.do`：
+
+```powershell
+$env:COSMIC_APP_TOKEN = "<external-app-token>"
+cosmic-dev-tool env test --id prod
+```
+
+### 1.2 绑定工作区并验证
+
+```powershell
+# 绑定本地代码目录到环境（registry 一个环境一个工作区，重复 add 为覆盖）
+cosmic-dev-tool workspace add --id prod --path "D:\Kingdee\my-project"
+
+# 列出/查看（默认隐藏 appSecret、monitor_password）
+cosmic-dev-tool env list
+cosmic-dev-tool env show --id prod
+cosmic-dev-tool workspace list
+cosmic-dev-tool workspace show --path "D:\Kingdee\my-project"
+
+# 再次做全链路连通性验证
+cosmic-dev-tool env test --id prod
+```
+
+### 1.3 常用命令一览
+
+```powershell
+cosmic-dev-tool sql query --db-route "your_db_route" --sql "SELECT 1;"
+cosmic-dev-tool sql columns --db-route "your_db_route" --table t_demo
+cosmic-dev-tool metadata form --form pc_devportal_main
+cosmic-dev-tool metadata form --form pc_devportal_main --summary
+cosmic-dev-tool lib init --env prod
+cosmic-dev-tool lib sync --env prod
+cosmic-dev-tool lib find --class "kd.bos.entity.MainEntityType" --env prod
+cosmic-dev-tool lib source --class "kd.bos.entity.MainEntityType" --jar-name "xxx.jar" --env prod
+cosmic-dev-tool monitor login --env prod
+cosmic-dev-tool monitor query --env prod --trace-id "your-trace-id" --raw 5
+```
+
+每行命令成功时 stdout 是一行 JSON 信封，退出码为 `0`（警告为部分成功时可为 `8`），可直接被脚本或 AI 工具解析。
 
 ---
 
-## 3. 配置
+## 2. 运行目录与文件
 
-三份 JSON 相互独立，均为标准 JSON（不支持注释），UTF-8 编码。
+### 2.1 `tool_dir` 的确定顺序
 
-### 3.1 `config/config.json`（全局）
+1. 环境变量 `COSMIC_HOME` 非空 → 直接使用；
+2. 否则从**可执行文件所在目录**开始向上查找同时包含 `config\config.json` 的目录（先查 exe 所在目录，再逐级父目录）；
+3. 仍未找到 → 取可执行文件所在目录（取不到当前 exe 路径时退化为当前工作目录）。
 
-```json
-{
-  "user": "登录用户",
-  "appId": "demo_app",
-  "appSecret": "应用密钥",
-  "tokenExpireSeconds": 7200,
-  "defaultEnv": "demo_uat",
-  "threads": 0,
-  "httpTimeoutSeconds": 60,
-  "javaPath": "java",
-  "maxNestedJarDepth": 3
-}
-```
+### 2.2 文件与目录
 
-| 字段 | 必填 | 说明 |
-|---|---|---|
-| `user` | 是 | 登录用户名；可被环境级覆盖 |
-| `appId` | 是 | 应用 id；可被环境级覆盖 |
-| `appSecret` | 是 | 应用密钥；可被环境级覆盖 |
-| `tokenExpireSeconds` | 否 | 本地 token 有效期（默认 7200），实际取与服务端 `expire_time` 的较小值 |
-| `defaultEnv` | 否 | 默认环境 id |
-| `threads` | 否 | Lib 扫描线程数；`0` = 自动（1~8） |
-| `httpTimeoutSeconds` | 否 | HTTP 超时（默认 60 秒） |
-| `javaPath` | 否 | java 可执行文件（默认 `java`，可用绝对路径） |
-| `cfrJar` | 否 | 外部 CFR jar 路径（相对工具目录或绝对路径）；未配置时使用内置 CFR 0.152 |
-| `maxNestedJarDepth` | 否 | 嵌套 jar 最大层数（默认 3） |
+| 路径 | 说明 |
+| --- | --- |
+| `<tool_dir>/config/config.json` | 全局配置（应用凭据、默认环境、运行时参数） |
+| `<tool_dir>/config/environments.json` | 环境列表（JSON 数组） |
+| `<tool_dir>/config/workspaces-registry.json` | 环境 id → 本地工作区路径（JSON 数组） |
+| `<tool_dir>/db/{env_id}-lib.db` | 每个环境独立的 Lib SQLite 索引库（`lib` 使用；待索引的 JAR 目录由环境配置 `lib_dir` 指定，见 3.2 与 5.5） |
+| `<tool_dir>/db/auth-credentials.dat` | 会话凭据库（会话 Cookie、app_token、access_token 及过期时间；DPAPI/本机密钥加密信封，不存明文） |
+| `<tool_dir>/db/monitor-session-{env_id}-{user哈希前12位}.json` | Monitor 登录会话缓存（过期时间、cookie、csrf token；加密信封存储，旧版明文缓存读取时自动迁移） |
+| `<tool_dir>/db/monitor-captcha-{env_id}.jpg` | Monitor 登录验证码图片（可通过 `--captcha-image` 改路径） |
+| `<tool_dir>/logs/cosmic.log` | 运行日志（单文件 10MB 轮转，最多保留 5 份） |
+| `本地索引/数据库与配置` | `--config` 指定 `config.json` 时，`environments.json` 与 `workspaces-registry.json` 固定解析为该文件**同目录**下的同名文件 |
 
-### 3.2 `config/environments.json`（环境列表）
+> 说明：`<tool_dir>/db/`、`<tool_dir>/logs/` 在首次需要时自动创建；`lib_dir` 是"待索引 JAR 所在目录"，索引库文件本身固定放在 `<tool_dir>/db/` 下。
 
-```json
-[
-  {
-    "id": "demo_uat",
-    "name": "示例UAT",
-    "domain": "https://cosmic-uat.example.com/ierp",
-    "sql_api_url": "/kapi/v2/demo/demo_devportal_ext/AI-Tool",
-    "tenantid": "demo-ierp",
-    "accountId": "<accountId>",
-    "monitor_user": "<Monitor Eye 登录用户>",
-    "monitor_password": "<Monitor Eye 登录密码>",
-    "lib_dir": "D:/Kingdee/Projects/demo/mservice-cosmic/lib"
-  }
-]
-```
+### 2.3 运行时依赖
 
-| 字段 | 必填 | 说明 |
-|---|---|---|
-| `id` | 是 | 环境唯一标识 |
-| `name` | 是 | 环境显示名 |
-| `domain` | 是 | 苍穹地址，必须包含 `/ierp`（HTTP 会给出不安全警告） |
-| `sql_api_url` | 否 | SQL API 路径；缺省时 `sql` 命令不可执行，`env test` 跳过 SQL 验证 |
-| `user` / `appId` / `appSecret` | 否 | 环境级覆盖全局凭据 |
-| `tenantid` | 是 | 租户 id |
-| `accountId` | 是 | 账套 id |
-| `monitor_user` | 否 | Monitor Eye 登录用户；仅 `monitor` 命令需要，与苍穹应用 `user` 相互独立 |
-| `monitor_password` | 否 | Monitor Eye 登录密码；仅 `monitor` 命令需要，`env list`/`env show` 默认隐藏 |
-| `lib_dir` | 否 | JAR 根目录（绝对路径，支持 `/` 分隔） |
+| 依赖 | 用途 | 要求 |
+| --- | --- | --- |
+| 操作系统 | 运行可执行文件 | Windows 10/11 x64（当前发布版本仅支持 Windows） |
+| Java | `lib source` 在需要 CFR 反编译时调用 | `javaPath`（默认 `java`）指向可执行文件；无 Java 时项目源码/缓存/sources.jar 三条路径仍可用 |
+| CFR | 内嵌于可执行文件 | 可用 `config.json` 的 `cfrJar` 指定外部 CFR jar 覆盖内嵌版本 |
+| 网络 | 访问苍穹 domain、SQL API、Monitor | 仅 HTTPS 推荐；`http` 且非回环主机只告警不阻断 |
 
-Monitor Eye 服务地址由 `domain` 自动拼接 `/monitor/eye`；`domain` 已包含该后缀时不会重复拼接。
-`monitor` 命令只读取环境中的 Monitor Eye 字段，不要求配置苍穹应用 `appSecret`。
-
-### 3.3 `config/workspaces-registry.json`（可选）
-
-环境 ↔ 本地项目工作区绑定，用于 `lib source` 的"项目源码优先"检索：
-
-```json
-[
-  { "id": "demo_uat", "path": "D:/Kingdee/Projects/demo/mservice-cosmic" }
-]
-```
-
-### 3.4 环境选择优先级
-
-以下顺序解析当前环境（多候选可用 `--env` 显式指定）：
-
-1. `--env <id>` 参数
-2. 环境变量 `COSMIC_ENV`
-3. 工作区（`--workspace` / `COSMIC_WORKSPACE`）在注册表中的反查
-4. `config.json` 的 `defaultEnv`
-5. 配置中唯一的环境
-
-仍无法确定时返回 `ENV_NOT_SELECTED`，不会静默选择第一个环境。
-
-工作区路径解析顺序：`--workspace` → `COSMIC_WORKSPACE` → 当前环境的注册表条目；
-均未命中时视为无工作区（不再从当前目录向上查找固定目录名）。
-
-### 3.5 环境变量一览
-
-| 变量 | 作用 |
-|---|---|
-| `COSMIC_HOME` | 覆盖工具目录 |
-| `COSMIC_CONFIG` | 覆盖 `config.json` 路径 |
-| `COSMIC_ENV` | 指定环境 id |
-| `COSMIC_WORKSPACE` | 指定工作区路径 |
-| `COSMIC_APP_SECRET` | `env add` 未传密钥参数时提供应用密钥 |
-| `COSMIC_MONITOR_PASSWORD` | `env add` 未传密码参数时提供 Monitor Eye 密码 |
-| `COSMIC_LOG_LEVEL` | 日志级别（`error`/`warn`/`info`/`debug`） |
+工具不内置 OCR / 不自动识别验证码；`monitor login --no-ocr` 仅为兼容旧脚本保留，无实际作用。
 
 ---
 
-## 4. 输出协议
+## 3. 配置说明
 
-### 4.1 stdout：单个 JSON 信封
+### 3.1 `config.json`
 
-成功：
+未知字段会被保留/忽略，便于向前兼容。字段：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `user` | string | — | 应用登录用户名（环境未单独配置时继承） |
+| `appId` | string | — | 应用 ID（同上） |
+| `appSecret` | string | — | 应用密钥（同上；默认所有列表/输出均隐藏） |
+| `tokenExpireSeconds` | int | `7200` | 本地 appToken 缓存有效期，允许 `1..=86400` |
+| `defaultEnv` | string | — | 未显式指定且无法从工作区判断时使用的默认环境 id |
+| `threads` | int | `0` | 并发数，允许 `0..=64`；`0` 表示自动（可用核数，限制在 1..=8） |
+| `httpTimeoutSeconds` | int | `60` | HTTP 超时秒数，允许 `1..=600` |
+| `lib_dir` 等 | - | - | `lib_dir` 是**环境级**字段，不在全局配置中 |
+| `javaPath` | string | `java` | java 可执行文件（名称或路径） |
+| `cfrJar` | string | (内嵌) | 相对路径以 `tool_dir` 为基准；设置后必须指向存在的文件，否则反编译阶段报 `DECOMPILER_UNAVAILABLE` |
+| `maxNestedJarDepth` | int | `3` | 嵌套 jar 最大深度，允许 `0..=8`（0 表示完全不展开嵌套 jar） |
+| `proxy` | string | — | 全局 HTTP(S) 代理地址（`http://host:port`）；`--proxy` > `COSMIC_PROXY` > 本字段；遵循 `NO_PROXY` |
+| `cacert` | string | — | 自定义 CA 证书文件（PEM）；相对路径以 `tool_dir` 为基准；`--cacert` > `COSMIC_CACERT` > 本字段 |
+
+`config.json` 可不存在：`env init/env add/env remove` 与本地元数据（`metadata local`）、纯记账命令（`workspace list/show/add/remove`）等不需要读取全局配置；需要用到登录凭据的命令会在缺失时给出明确错误。
+
+### 3.2 `environments.json`
+
+JSON 数组，每个元素为一个环境记录：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` | string | 是 | 环境 id，`^[A-Za-z0-9_-]+$`，全局唯一 |
+| `name` | string | 是 | 显示名称 |
+| `domain` | string | 是 | 苍穹站点，`http://` 或 `https://`，URL path 必须包含 `/ierp`；保存时去掉末尾 `/`；`http` 且主机不是回环地址时产生 `INSECURE_HTTP` 警告 |
+| `tenantid` | string | 是 | 租户 id，`^[A-Za-z0-9_-]+$` |
+| `accountId` | string | 是 | 数据中心/账号 ID，`^[A-Za-z0-9_-]+$` |
+| `sql_api_url` | string | 否 | SQL API 路径，必须以 `/` 开头且不含空白/换行；配置后才允许执行远程 SQL |
+| `user` / `appId` / `appSecret` | string | 可继承 | 应用凭据；空串或 `null` 视为未设置，继承全局 `config.json` |
+| `lib_dir` | string | 否 | 待索引的 JAR 目录（`lib init/sync` 必需）；相对路径按 `tool_dir` 解析 |
+| `monitor_user` | string | 否 | Monitor 登录用户名（非空白、无换行；`monitor` 命令必需） |
+| `monitor_password` | string | 否 | Monitor 登录口令（无换行） |
+| `session_cookie_ref` | string | 否 | 会话 Cookie 凭据库引用键（只保存引用键，不保存 Cookie 明文；缺省为 `<env_id>:session`） |
+| `session_required` | bool | 否 | 环境声明受 SSO 网关保护（`true` 时缺失/过期会话会提示 `AUTH_SESSION_EXPIRED`，并供 `env doctor`/`env test` 展示） |
+
+校验要点：
+
+- 环境 id 重复 ⇒ `CONFIG_DUPLICATE_ID`（exit 2）。
+- 缺失必填字段 ⇒ `CONFIG_MISSING_FIELD`（exit 2）；缺 `tenantid` ⇒ `TENANTID_REQUIRED`（exit 3）。
+- 仅当使用外部 `access_token`/`app_token` 或凭据库 `app_token` 之外的默认 `app-secret` 鉴权时，才要求有效凭据包含 `user/appId/appSecret`，否则鉴权阶段报 `CONFIG_MISSING_FIELD`（exit 2）；SSO 网关 + 外部 `app_token` 可省略这些字段。
+- `session_cookie_ref` 需为安全引用键（字符集受限，见 `--help`），非法 ⇒ `CONFIG_INVALID_COOKIE_REF`（exit 2）。
+- `sql_api_url` 非法 ⇒ `CONFIG_INVALID_SQL_URL`；`domain` 非法 ⇒ `CONFIG_INVALID_DOMAIN`。
+- 文件缺失或为空视为空数组；顶层必须是数组。
+
+### 3.3 `workspaces-registry.json`
+
+JSON 数组，元素 `{ "id": "<环境id>", "path": "<本地目录>" }`。`workspace add` 会保存**未 canonicalize 的绝对路径**（相对路径按当时工作目录拼接）；反查时按路径比较（先原始字符串，再规范化路径）。一个环境对应一个工作区，重复 `add` 为覆盖。`workspace remove/scan` 目前为规划命令，需要手工编辑本文件。
+
+### 3.4 环境与工作区的选择顺序
+
+**环境选择**（`--env` / `COSMIC_ENV`）：
+
+1. 命令显式 `--env` 非空 → 使用之（即使同时存在工作区，也不看工作区）；
+2. 否则 `COSMIC_ENV` 非空 → 使用之；
+3. 否则若提供了 `--workspace` 或 `COSMIC_WORKSPACE`：将其规范化，必须是已存在的目录（否则 `WORKSPACE_NOT_FOUND`），再在 registry 中找 id 属于有效环境且路径匹配的条目：0 个 → `WORKSPACE_NOT_BOUND`，多个 → `WORKSPACE_AMBIGUOUS`；
+4. 否则 `config.json` 的 `defaultEnv`（必须指向存在的环境，否则 `ENV_NOT_FOUND`）；
+5. 否则若 `environments.json` 只有 1 个环境 → 选中它；
+6. 否则 `ENV_NOT_SELECTED`（details 附带可用环境摘要）；环境列表为空 → `ENV_EMPTY`。
+
+**工作区解析**（仅 `lib source` 等项目源码查找需要，`required` 与否由命令决定）：
+
+1. `--workspace` → 2. `COSMIC_WORKSPACE` → 3. registry 中当前环境 id 对应的条目（目录不存在则忽略）。
+   显式给出的路径不存在时：需要工作区的场景报 `WORKSPACE_NOT_FOUND`，否则视为未绑定。
+
+> 注意：`metadata form/entity` 等远程元数据命令必须显式提供 `--env` 或 `--workspace`（仅设置 `COSMIC_ENV` 环境变量不算），否则报 `INVALID_ARGUMENT`。`sql query/columns/preset` 走上面的自动选择。
+
+### 3.5 环境变量
+
+| 变量 | 作用 | 优先级/说明 |
+| --- | --- | --- |
+| `COSMIC_HOME` | 指定 `tool_dir` | 最高（非空时） |
+| `COSMIC_CONFIG` | 指定 `config.json` 路径 | `--config` > `COSMIC_CONFIG` > 默认；指定文件必须存在，否则 `CONFIG_NOT_FOUND`（exit 3） |
+| `COSMIC_ENV` | 指定环境 id | `--env` > `COSMIC_ENV` > 选择规则 |
+| `COSMIC_WORKSPACE` | 指定工作区路径 | `--workspace` > `COSMIC_WORKSPACE` > registry |
+| `COSMIC_APP_SECRET` | `env add` 时作为 appSecret 来源 | 优先级：`--app-secret-stdin` > `--app-secret` > 本变量（`--app-secret` 与 `--app-secret-stdin` 互斥；空/纯空白视为未提供） |
+| `COSMIC_MONITOR_PASSWORD` | `env add` 时作为 Monitor 口令来源 | 同上（`--monitor-password-stdin` > `--monitor-password` > 本变量） |
+| `COSMIC_THREADS` | 覆盖 `threads` | 非空整数，范围 0..=64，非法 ⇒ `CONFIG_INVALID_THREADS`（exit 2） |
+| `COSMIC_HTTP_TIMEOUT` | 覆盖 `httpTimeoutSeconds` | 非空整数，范围 1..=600，非法 ⇒ `CONFIG_INVALID_TIMEOUT`（exit 2） |
+| `COSMIC_LOG_LEVEL` | 文件日志级别 | `debug/info/warn/error`，默认 `warn`；`--verbose` 强制 debug |
+| `COSMIC_SESSION_COOKIE` | 会话 Cookie 字符串 | 优先级低于 `--cookie-file` / `--cookie`，高于加密凭据库缓存 |
+| `COSMIC_APP_TOKEN` | 外部 `app_token` | 跳过 `getAppToken.do`；优先级低于 `--app-token`，高于凭据库 `app_token` |
+| `COSMIC_ACCESS_TOKEN` | 外部 `access_token`（仅调试） | 跳过登录与令牌换取；必须同时设置 `COSMIC_CONFIRM_ACCESS_TOKEN=1` 或传 `--confirm-access-token` |
+| `COSMIC_CONFIRM_ACCESS_TOKEN` | 调试令牌确认开关 | 非空且非 `0` 视为已确认 |
+| `COSMIC_NO_PERSIST` | 凭据不落盘开关 | 非空且非 `0` 时等价于 `--no-persist`，仅当前进程内存使用，不写凭据库 |
+| `COSMIC_PROXY` | 全局 HTTP(S) 代理地址 | `--proxy` > 本变量 > `config.json` 的 `proxy`；遵循 `NO_PROXY` |
+| `COSMIC_CACERT` | 自定义 CA 证书（PEM） | `--cacert` > 本变量 > `config.json` 的 `cacert` |
+| `COSMIC_MONITOR_COOKIE` | Monitor 会话 Cookie | 优先级低于 `--monitor-cookie`；提供后跳过 Monitor 登录表单 |
+| `COSMIC_MONITOR_CSRF_TOKEN` | Monitor CSRF Token | 优先级低于 `--monitor-csrf-token` |
+
+---
+
+## 4. 通用约定（输出、退出码、日志、重试）
+
+### 4.1 输出信封
+
+stdout 默认输出**单行紧凑 JSON 信封**：
 
 ```json
 {
   "success": true,
-  "data": { },
+  "data": { "dbRoute": "your_db_route", "sql": "SELECT 1;", "rowCount": 1, "columns": ["..."], "rows": [["1"]], "api": { "errorCode": "0", "message": "", "status": 200 }, "elapsedMs": 120 },
   "error": null,
-  "execution": {
-    "command": "env.test",
-    "requestId": "01J...",
-    "durationMs": 123,
-    "toolVersion": "0.3.0",
-    "env": "demo_uat"
-  }
+  "execution": { "command": "sql.query", "requestId": "…", "durationMs": 125, "toolVersion": "0.1.0", "env": "prod" }
 }
 ```
 
-失败：
+失败时：
 
 ```json
 {
@@ -199,130 +294,127 @@ Monitor Eye 服务地址由 `domain` 自动拼接 `/monitor/eye`；`domain` 已�
   "data": {},
   "error": {
     "code": "SQL_REJECTED",
-    "message": "Only SELECT statements are allowed.",
-    "details": { "reason": "DML_KEYWORD", "keyword": "UPDATE", "position": 0 },
-    "hint": "Remove the write statement or use --dry-run to validate."
+    "message": "禁止的 SQL 关键字：DELETE",
+    "details": { "reason": "DML_KEYWORD", "keyword": "DELETE", "position": 0 },
+    "hint": "仅允许只读 SELECT/WITH 查询，且需要明确列清单（参考 sql columns）。"
   },
-  "execution": {
-    "command": "sql.query",
-    "requestId": "01J...",
-    "durationMs": 3,
-    "toolVersion": "0.3.0",
-    "env": null
-  }
+  "execution": { "command": "sql.query", "requestId": "…", "durationMs": 8, "toolVersion": "0.1.0", "env": "prod" }
 }
 ```
 
-字段约定：
-
 | 字段 | 说明 |
-|---|---|
-| `success` | 是否成功 |
-| `data` | 业务数据；失败时固定为 `{}` |
-| `error` | 成功时 `null`；失败时 `{code,message,details,hint}`，`details` 无内容时为 `{}`，`hint` 无建议时为空串 |
-| `execution.command` | 命令标识，如 `metadata.form`、`lib.find` |
-| `execution.requestId` | 请求唯一标识（ULID），用于日志关联 |
-| `execution.durationMs` | 本次命令总耗时 |
-| `execution.toolVersion` | 工具版本 |
-| `execution.env` | 实际使用的环境 id；不涉及环境时为 `null` |
+| --- | --- |
+| `success` | 是否成功；部分成功（退出码 8）时 `success` 仍为 `true` |
+| `data` | 成功数据（失败时为 `{}`）；警告**不**写入 `data`，只走 stderr/日志 |
+| `error` | 失败时为 `{ code, message, details, hint }`；成功时为 `null` |
+| `execution` | 本次调用元信息：`command`、`requestId`、`durationMs`、`toolVersion`、`env`（未涉及环境时为 `null`） |
+| `error.details` | 至少为 `{}`；HTTP 类错误附带 `endpoint`/`httpStatus` 等排障字段 |
 
-**唯一例外**：`metadata form|entity|local --format xml` 且**未指定** `--output`
-时，stdout 直接输出原始 XML 字节（失败仍为 JSON 信封）。
+**原始输出例外**：`metadata form|entity|local --format xml` 不包信封——未指定 `--output` 时原始 XML 字节直接写 stdout；指定 `--output` 时见 4.4。
 
-### 4.2 stderr：进度与警告（NDJSON）
+### 4.2 退出码
 
-```json
-{"type":"progress","stage":"lib.scan","current":32,"total":128,"jar":"demo-api.jar"}
-{"type":"warning","code":"JAR_CORRUPT","message":"...","path":"..."}
-```
+| 退出码 | 含义 | 典型错误码 |
+| --- | --- | --- |
+| `0` | 成功（可能伴随警告） | — |
+| `1` | 内部错误/未归类 | `INTERNAL_ERROR` |
+| `2` | 参数/配置格式/用法错误 | `CONFIG_INVALID_*`、`INVALID_ARGUMENT`、`SQL_INPUT_CONFLICT`、`SQL_INPUT_REQUIRED`、`DB_ROUTE_REQUIRED`、`INVALID_DB_ROUTE`、`FORMAT_CONFLICT`、`COMMAND_NOT_IMPLEMENTED`、`CONFIG_DUPLICATE_ID` |
+| `3` | 配置/环境/认证/会话/资源前置条件不满足 | `CONFIG_NOT_FOUND`、`ENV_NOT_FOUND/EMPTY/NOT_SELECTED`、`WORKSPACE_*`、`AUTH_*`（含 `AUTH_SSO_REDIRECT`、`AUTH_SESSION_EXPIRED`、`AUTH_TOKEN_EXPIRED`、`AUTH_COOKIE_EXPIRED` 等）、`MONITOR_AUTH_FAILED/CAPTCHA_REQUIRED/SESSION_EXPIRED/SSO_REDIRECT/...`、`SQL_API_URL_MISSING`、`LIB_DIR_MISSING`、`LIB_DB_EXISTS/NOT_INITIALIZED/SCHEMA_MISMATCH`、`DECOMPILER_UNAVAILABLE` |
+| `4` | HTTP/MySQL 远端接口失败 | `HTTP_*`、`METADATA_API_ERROR`、`SQL_API_UNAVAILABLE/ERROR`、`SQL_EXECUTION_FAILED`、`SQL_PERMISSION_DENIED`、`MONITOR_QUERY_FAILED`、`MONITOR_KEYWORD_FALLBACK_FAILED` |
+| `5` | 响应/本地文件格式不符合预期 | `RESPONSE_INVALID_JSON/XML`、`LOCAL_FILE_READ_FAILED`、`AMBIGUOUS_LOCAL_METADATA`、`APP_METADATA_UNSUPPORTED`、`SQL_RESPONSE_INVALID`、`MONITOR_RESPONSE_INVALID/SESSION_IO_FAILED`、`AUTH_STORE_READ_FAILED/WRITE_FAILED`、`JAR_READ_FAILED`、`DECOMPILE_FAILED`、`DB_WRITE_FAILED`、`OUTPUT_WRITE_FAILED` |
+| `6` | 未找到/存在歧义 | `METADATA_NOT_FOUND`、`CLASS_NOT_FOUND`、`LIB_CLASS_NOT_FOUND/AMBIGUOUS`、`LIB_SOURCE_NOT_FOUND`、`JAR_NOT_FOUND/AMBIGUOUS`、`SOURCE_NOT_FOUND` |
+| `7` | SQL 被拒 | `SQL_REJECTED`（本地守卫/服务端 KSQL 拒绝）、`SQL_PLACEHOLDER_NOT_SUPPORTED` |
+| `8` | 部分成功（带警告） | `PARTIAL_SUCCESS`（如 `lib init/sync` 有跳过的 jar） |
+| `9` | 执行超时/取消 | `DECOMPILE_TIMEOUT`、`CANCELLED` |
+| `130` | 用户中断（Ctrl-C） | — |
 
-`--quiet` / `--no-progress` 抑制 progress；`--verbose` 增加 debug 行。
-stderr 不输出源码、SQL 结果行与 token。
+环境变量或 `--config` 相关的 `CONFIG_*` 错误的退出码与上表一致：格式错误 2，文件不存在 3，写入失败 3。
 
-部分成功（如 `lib init` 跳过损坏 jar）通过 stderr 输出 `PARTIAL_SUCCESS` 告警，
-进程退出码为 8，stdout 信封仍为成功。
+### 4.3 警告与日志
 
-### 4.3 `--output`
+- **stdout**：只写结果信封（或原始 XML）。
+- **stderr**：逐行 NDJSON 事件：
+  - `{"type":"progress","stage":"...","current":1,"total":10,"jar":"..."}`（仅进度事件）
+  - `{"type":"warning","code":"...","message":"...","path":"...","details":{...}}`
+  - `{"type":"debug","stage":"...","message":"..."}`（仅 `--verbose`）
+- **日志文件**：`<tool_dir>/logs/cosmic.log`，默认级别 `warn`；`--verbose` 时强制 `debug`。日志包含调用摘要与脱敏后的调试信息（`appSecret`、`password`、`monitor_password`、Authorization/Cookie、token 等字段值统一脱敏为 `***`，长文本截断）。
+- `--quiet` / `--no-progress`：抑制 **progress** 事件，不抑制 warning 与 error 输出；仍会写日志。
+- 多线程/并发场景下 stderr 输出逐行原子。
 
-`--output <path>` 为全局参数：
+常见警告码：
 
-- JSON 类命令：把完整成功信封写入文件，同时 stdout 仍打印信封；
-  加 `--output-summary` 时 stdout 只打印文件摘要
-  `{"output":"...","bytes":N,"format":"json"}`，避免Agent重复读取大文档
-- `--format xml`：把 XML 内容写入文件，stdout 打印
-  `{"output":"...","bytes":N,"format":"xml"}` 摘要
-- 失败时：错误信封同样写入 `--output` 文件，stdout 仍打印信封并返回对应退出码
+| 警告码 | 触发场景 |
+| --- | --- |
+| `INSECURE_HTTP` | 环境 `domain` 为 `http://` 且非回环主机 |
+| `SQL_ROWS_TRUNCATED` | 服务端返回行数超过 `--max-rows`，本地已截断（details：`returned`,`total`） |
+| `SQL_RETRY` | 可重试错误触发重试（details：`attempt`,`maxAttempts`,`errorCode`） |
+| `AMBIGUOUS_PROJECT_SOURCE` | `lib source` 在项目源码目录中发现多个同后缀源文件，已选最短路径 |
+| `PARTIAL_SUCCESS` | `lib init/sync` 有跳过/读取失败的 JAR；退出码为 8 |
+| `SQL_API_URL_MISSING` | `env test` 时环境未配置 `sql_api_url`，SQL 步骤被跳过（不会失败） |
+| `AUTH_COOKIE_EXPIRING` | 导入的会话 Cookie 在 24 小时内过期（仍会写入凭据库，建议重新登录浏览器后重新导入） |
+| `AUTH_COOKIE_FILE_PLAINTEXT` | 使用 `--cookie-file` 以明文文件提供 Cookie，提醒限制权限并在使用后清理 |
+| `JAR_NOT_FOUND` 等 | lib 扫描/摘要类告警（details 中含具体路径） |
 
-### 4.4 退出码
+### 4.4 `--output` 与 `--output-summary`
 
-| 码 | 含义 |
-|---|---|
-| `0` | 成功 |
-| `1` | 未分类内部错误/panic |
-| `2` | 参数错误/格式冲突/规划命令未实现 |
-| `3` | 配置缺失/环境未初始化/鉴权配置错误 |
-| `4` | 网络/HTTP/API 错误 |
-| `5` | 响应/文件/数据库解析错误 |
-| `6` | 资源不存在（元数据/类/本地文件） |
-| `7` | 安全守卫拒绝（SQL 非只读/占位符/`SELECT *`，含服务端 KSQL 拒绝） |
-| `8` | 部分成功（部分 jar 损坏被跳过，结果仍返回） |
-| `9` | 超时/取消（HTTP 超时归 4；CFR 进程超时归 9） |
-| `130` | Ctrl-C |
+| 命令类型 | 未指定 `--output` | 指定 `--output file`（无 `--output-summary`） | 指定 `--output file --output-summary` |
+| --- | --- | --- | --- |
+| 普通 JSON 命令（成功） | stdout：单行信封 | 完整信封（pretty）写入文件；stdout：同一完整信封 | 完整信封（pretty）写入文件；stdout：`data` 替换为 `{"output":"<绝对路径>","bytes":N,"format":"json"}` 的精简信封 |
+| `metadata ... --format xml`（成功） | stdout：原始 XML 字节 | 原始 XML 写入文件；stdout：`data` 为 `{"output":...,"bytes":N,"format":"xml"}` 的成功信封（`--output-summary` 对此无额外影响） | 同上 |
+| 任意命令（失败） | stdout：错误信封 | 错误信封同时写入文件（pretty）并打印到 stdout | 同左 |
+
+补充：
+
+- `--output` 指向的文件父目录不存在时会自动创建；写入失败返回 `OUTPUT_WRITE_FAILED`（exit 5）。
+- `output` 字段始终是绝对路径。
+- `--output-summary` 在没有 `--output` 时无效果。
+- 错误信封总是完整打印到 stdout，即使指定了 `--output-summary`。
+
+### 4.5 通用选项
+
+| 选项 | 全局 | 说明 |
+| --- | --- | --- |
+| `--env <ID>` | 全局 | 指定环境；部分命令要求显式提供（见各命令） |
+| `--workspace <PATH>` | 全局 | 指定工作区路径（必须为目录） |
+| `--config <FILE>` | 全局 | 指定 `config.json` 路径（必须存在） |
+| `--output <FILE>` | 全局 | 把结果写入文件（见 4.4） |
+| `--output-summary` | 全局 | `--output` + JSON 时 stdout 只打摘要信封 |
+| `--verbose` | 全局 | 打开 debug 级 stderr 调试事件与文件日志 debug；可查看重试/请求摘要（不含敏感值） |
+| `--quiet` / `--no-progress` | 全局 | 抑制 progress 事件 |
+| `--show-secrets` | `env show` | 显式输出 `appSecret` 与 `monitor_password`（`env list` 不支持） |
+| `--cookie <COOKIE>` | 全局 | 会话 Cookie 头值；优先级低于 `--cookie-file`，高于 `COSMIC_SESSION_COOKIE` 与凭据库缓存 |
+| `--cookie-file <FILE>` | 全局 | 从文本文件读取会话 Cookie；产生 `AUTH_COOKIE_FILE_PLAINTEXT` 明文告警 |
+| `--app-token <TOKEN>` | 全局 | 外部第三方 `app_token`，跳过 `getAppToken.do` |
+| `--access-token <TOKEN>` / `--confirm-access-token` | 全局 | 调试用外部 `access_token`（跳过登录与换取），须显式确认；不用于常规运行 |
+| `--no-persist` | 全局 | 仅本次进程内存使用凭据，不写入凭据库 |
+| `--proxy <URL>` / `--cacert <FILE>` | 全局 | 代理与自定义 CA 证书（PEM）；分别覆盖 `COSMIC_PROXY` / `COSMIC_CACERT` 与配置文件 |
+| `--monitor-cookie <COOKIE>` / `--monitor-csrf-token <TOKEN>` | 全局 | 外部 Monitor 会话凭据，跳过 Monitor 登录表单；优先级高于 `COSMIC_MONITOR_*` |
+
+### 4.6 重试
+
+`sql query`、`sql columns`、`sql preset` 三个子命令支持对**可重试错误**重试（`metadata` 与 `monitor` 不提供 `--retry`）：
+
+- 仅当错误 `details.retryable == true` 时重试（例如 `SQL_API_UNAVAILABLE`、HTTP 429、HTTP 5xx、网络超时）；
+- `--retry N`：默认 `1`，上限 `5`（超出按 5 处理）；`0` 关闭重试；
+- 退避：第 attempt 次重试等待 `300ms × 2^(attempt-1)`（attempt-1 上限 4）+ 随机抖动 `0..199ms`；
+- 每次重试前在 stderr 输出 `SQL_RETRY` 警告（details：`attempt`、`maxAttempts`、`errorCode`）。
 
 ---
 
 ## 5. 命令参考
 
-全局参数（所有子命令可用）：
+### 5.1 env 环境配置
 
-```
---env <id>       指定环境
---workspace <p>  指定工作区
---output <p>         输出到文件
---output-summary     JSON 写入 --output 时 stdout 仅打印文件摘要
---config <p>         指定 config.json
---verbose        debug 日志到 stderr
---quiet          不输出进度
---no-progress    不输出进度（CI）
-```
+#### `env init`
 
-### 5.1 `env`：环境管理
-
-#### `env init` — 初始化配置文件
+创建缺失的配置骨架文件，不覆盖已有文件。
 
 ```powershell
 cosmic-dev-tool env init
 ```
 
-仅在缺失时创建 `config.json`、`environments.json`、`workspaces-registry.json`，
-已存在的文件不会被覆盖。成功返回 `data: {}`。
-
-#### `env add` — 新增/更新环境（先验证，成功后写入）
-
-```powershell
-$env:COSMIC_APP_SECRET = Get-Content secret.txt -Raw
-Get-Content monitor.txt | cosmic-dev-tool env add --id demo_uat --name 示例UAT `
-  --domain https://cosmic-uat.example.com/ierp `
-  --account-id <accountId> --tenantid demo-ierp `
-  --app-id demo_app --user <user> --monitor-user admin --monitor-password-stdin `
-  --sql-api-url "/kapi/v2/demo/demo_devportal_ext/AI-Tool" `
-  --lib-dir "D:/Kingdee/Projects/demo/mservice-cosmic/lib" `
-  --set-default
-```
-
-应用密钥来源顺序：`--app-secret-stdin` → `--app-secret`（不推荐，会进入 shell
-历史）→ 环境变量 `COSMIC_APP_SECRET`。`--app-secret` 与 `--app-secret-stdin`
-互斥（同时传返回 `INVALID_ARGUMENT`，exit 2）；stdin 为空同样拒绝。
-
-Monitor Eye 密码来源顺序：`--monitor-password-stdin` → `--monitor-password`（不推荐）
-→ 环境变量 `COSMIC_MONITOR_PASSWORD`。`--monitor-password` 与 `--monitor-password-stdin`
-互斥（同时传返回 `INVALID_ARGUMENT`，exit 2）；stdin 为空同样拒绝。
-`--app-secret-stdin` 与 `--monitor-password-stdin` 都从标准输入读取，不能同时使用；
-请用环境变量 `COSMIC_APP_SECRET` 或 `COSMIC_MONITOR_PASSWORD` 提供其中一个。
-
-执行顺序：配置校验 → 鉴权 → 元数据检查（`pc_devportal_main`）→ SQL 验证
-（配置了 `sql_api_url` 时）→ 全部通过才写入 `environments.json`。任何一步失败
-都不会落盘。成功返回 `{"env": "<id>", "saved": true}`。
+- 输出 `data: {}`。
+- 不要求 `config.json` 已存在，不访问网络。
 
 #### `env list`
 
@@ -330,639 +422,825 @@ Monitor Eye 密码来源顺序：`--monitor-password-stdin` → `--monitor-passw
 cosmic-dev-tool env list
 ```
 
-输出 `data.environments[]`（id/name/domain/tenantid/default 等；不包含 `appSecret` 与
-`monitor_password`）。
+- 输出 `data: { "environments": [ ... ] }`（默认环境不单独有顶层字段，而是体现在每个元素的 `default` 标记上）。
+- `environments` 为 `environments.json` 原始字段（未知字段保留，`null` 字段省略），但**始终剔除** `appSecret`、`monitor_password` 与任何 `app_token`/`access_token`/`cookie`/`session_cookie`/`monitor_cookie`/`monitor_csrf_token` 字段，并附加 `"default": true|false` 标记是否为默认环境。若环境有效凭据完全继承自全局，其 `user/appId` 也可能不出现。
+- 注意：`monitor_user`、`sql_api_url`、`domain` 等非密钥字段照常输出。
 
-#### `env show`
-
-```powershell
-cosmic-dev-tool env show --id demo_uat
-cosmic-dev-tool env show --id demo_uat --show-secrets
-```
-
-`data` 为该环境配置对象（结构与 `environments.json` 元素一致）。默认移除
-`appSecret` 与 `monitor_password` 字段；只有显式传入 `--show-secrets` 时才回显这两个密钥。
-**永不**显示运行时 token、Monitor Eye Cookie 与 CSRF token。`env list` 同样不输出这两个密钥。
-
-#### `env test`
+#### `env show --id <ID>`
 
 ```powershell
-cosmic-dev-tool env test --id demo_uat
+cosmic-dev-tool env show --id prod
+cosmic-dev-tool env show --id prod --show-secrets
 ```
 
-返回 `env` / `appToken` / `accessToken` / `metadata` / `sql` 状态；
-未配置 `sql_api_url` 时 `sql` 为 `skipped` 并在 stderr 告警 `SQL_API_URL_MISSING`。
+- 默认输出环境原始字段（剔除密钥与任何 cookie/token 字段）并附加生效字段：`proxy`（脱敏，如 `http://***@host:port`）、`cacert`、`session_required`、`session_cookie_ref`；`--show-secrets` 仅额外输出 `appSecret` 与 `monitor_password`，凭据库中的 Cookie/令牌永不回显。
+- 未找到 ⇒ `ENV_NOT_FOUND`（exit 3）。
 
-#### 规划能力
+#### `env add`
 
-`env remove --id <id>`、`env default --id <id>` 为设计文档保留的规划命令，
-当前返回 `COMMAND_NOT_IMPLEMENTED`（exit 2）。对应的删除/设默认操作可手工编辑
-`config.json` / `environments.json` 完成。
+新增或更新环境，保存前做在线验证。
 
-### 5.2 `workspace`：工作区管理
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `--id` | 是 | 环境 id |
+| `--name` | 是 | 名称 |
+| `--domain` | 是 | 站点 `https://...`（path 含 `/ierp`） |
+| `--account-id` | 是 | 数据中心/账号 id |
+| `--tenantid` | 是 | 租户 id |
+| `--sql-api-url` | 否 | SQL API 路径 |
+| `--user` / `--app-id` | 否 | 应用凭据；省略则继承全局 |
+| `--app-secret` / `--app-secret-stdin` | 否 | 显式密钥（两者互斥），或从 stdin 读取到 EOF 后去除首尾空白；优先级 `--app-secret-stdin` > `--app-secret` > `COSMIC_APP_SECRET`；省略且无环境变量时不写入该字段（运行时可按 3.2 继承全局） |
+| `--lib-dir` | 否 | JAR 目录 |
+| `--monitor-user` | 否 | Monitor 用户名 |
+| `--monitor-password` / `--monitor-password-stdin` | 否 | Monitor 口令（两者互斥）或从 stdin 读取到 EOF 后去除首尾空白；优先级同 appSecret |
+| `--session-cookie-ref <REF>` | 否 | 会话 Cookie 凭据库引用键（缺省 `<env_id>:session`），只保存引用不保存 Cookie 值 |
+| `--session-required` | 否 | 标记环境预期受 SSO 网关保护；缺/过期会话时给出 `AUTH_SESSION_EXPIRED` |
+| `--set-default` | 否 | 同时写入 `config.json` 的 `defaultEnv` |
+
+> 提示：`env add` 会按本次参数**重建整条环境记录**并覆盖同 id 的旧记录（未给出的可选字段会变为空，不保留旧值）。因此更新某个字段时需要把其它要保留的字段一并传入；`--set-default` 只更新 `config.json` 的 `defaultEnv`，不会清除其它全局字段。密钥优先用 `-stdin` 或环境变量，避免进入命令历史。
+
+**行为**：
+
+1. 校验参数与从全局继承后的有效凭据（见 3.2；使用外部 `--app-token`/`--access-token` 时可不配置 `user/appId/appSecret`，仅需 `accountId`）；
+2. 走统一鉴权会话：按优先级选择外部令牌 / 会话 Cookie / `appId + appSecret` 获取 appToken → accessToken → 获取 `pc_devportal_main` 元数据 → 若配置了 `sql_api_url` 则以 `SELECT 1` 验证 SQL 通道；SSO 网关环境需在本次命令同时携带 `--cookie` / `--cookie-file` / `COSMIC_SESSION_COOKIE` 或 `--app-token`（全局选项），否则会被网关 302 拦截报 `AUTH_SSO_REDIRECT`；
+3. 全部成功后才写 `environments.json`（及其同目录的 registry/`config.json`）；失败不落盘；
+4. 校验警告（如 `INSECURE_HTTP`）在验证前输出到 stderr（`type:"warning"`），不写入结果 `data`。
+
+**输出**：`data: { "env": "<id>", "saved": true }`（`execution.env` 为环境 id）。
+
+#### `env test --id <ID>`
 
 ```powershell
-cosmic-dev-tool workspace list
-cosmic-dev-tool workspace show --path D:/Kingdee/Projects/demo/app
-cosmic-dev-tool workspace add --id demo_uat --path D:/Kingdee/Projects/demo/app
+cosmic-dev-tool env test --id prod
 ```
 
-- `list` 输出 `data.workspaces[]`（id/path）。
-- `show` 返回该路径绑定的环境；未注册时返回 `WORKSPACE_NOT_FOUND`。
-- `add` 要求环境已存在、路径为已存在目录，成功返回 `{"workspace":{"id","path"}}`。
-- `workspace remove`、`workspace scan` 为规划命令，当前返回
-  `COMMAND_NOT_IMPLEMENTED`（exit 2）。
+- 依次执行应用登录、metadata 表单获取、SQL（若配置了 `sql_api_url`，否则输出 `SQL_API_URL_MISSING` 警告并跳过）。
+- 鉴权失败时不再笼统报 `AUTH_APP_TOKEN_FAILED`：外部 3xx 重定向到 IdP 主机（或 `session_required` 环境缺/过期会话）返回独立的 `AUTH_SSO_REDIRECT` / `AUTH_SESSION_EXPIRED`（exit 3，details 含 `stage`、`idp_host`、`redirect_url` 等），外部令牌过期返回 `AUTH_TOKEN_EXPIRED`。
+- 输出 `data: { "env": "prod", "appToken": "ok", "accessToken": "ok", "metadata": "ok", "sql": "ok" | "skipped", "auth": <AuthDescription> }`；`--verbose` 时 `auth.trace` 给出逐阶段鉴权链路（提供方、是否带会话 Cookie、收到的重定向等，Cookie/令牌全部脱敏）。
 
-### 5.3 `metadata`：元数据
-
-`metadata` 只有三个命令，职责分离：
-
-| 命令 | 来源 | 环境要求 |
-|---|---|---|
-| `metadata form --form <标识>` | 远程表单元数据 + 实体元数据 | 必须显式 `--env` 或 `--workspace` |
-| `metadata entity --entity <标识>` | 远程实体元数据 | 必须显式 `--env` 或 `--workspace` |
-| `metadata local --file <路径>` | 本地文件（表单/实体/部署 `.dym`） | 不依赖环境 |
-
-通用参数：
-
-| 参数 | 说明 |
-|---|---|
-| `--format json`（默认） | 输出统一 JSON 文档（见 5.3.4） |
-| `--format xml` | 输出原始 XML；未指定 `--output` 时直接写 stdout |
-| `--summary` | 仅 `--format json` 可用；输出精简摘要（docId/identity/classification/stats/businessObjects 概要），与 `--format xml` 冲突时返回 `FORMAT_CONFLICT`（exit 2） |
-| `--output <path>` | 把 JSON 信封或 XML 写入文件 |
-
-#### 5.3.1 `metadata form`
+#### `env doctor [--env <ID>]`
 
 ```powershell
-cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat
-cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat --output form.json
-cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat --format xml --output form.xml
+cosmic-dev-tool env doctor --env prod
 ```
 
-`--output` 与 `lib` 的行为一致：JSON 模式把完整成功信封写入文件，stdout 仍打印信封；
-`--format xml` 则把原始 XML 写入文件，stdout 返回文件摘要。
+自助诊断输出 `data: { env, ok, checks: [{ name, status, detail, 可选 code/hint }], gatewaySso, authProvider, auth?: <AuthDescription>, trace?: [...] }`：
 
-执行流程：
+- `checks` 按顺序覆盖：`config`（配置加载）→ `proxy`（配置代理时）或 `dns`（域名解析，检查的是实际探测主机）→ `tcp`（5 秒超时连接）→ `tls`（HTTPS 时发起 `GET domain/` 校验证书链与 TLS 握手；非 HTTPS 为 `skipped`）→ `gateway`（是否声明受 SSO 网关保护）→ `auth`（统一鉴权初始化与提供方）→ `metadata`（能否获取 `pc_devportal_main` 表单；不验证 SQL）；
+- 配置代理时，`dns`/`tcp`/`tls` 均针对代理主机，且不直连目标站点；`env doctor` 不发起应用登录之外的 SQL 查询；
+- 任一检查失败或 `auth` 初始化失败时 `data.ok=false`，失败项包含 `code`（`auth`/`metadata`/`tls`）与可用的 `hint`；命令本身仍返回结构化诊断报告（退出码 0），脚本请判断 `data.ok`；
+- `trace` 为鉴权链路的脱敏阶段记录，含身份提供方（provider）与重定向识别结果，可用于排查 SSO 网关/代理/CA 问题。
 
-1. 按 `--form` 获取表单元数据 XML。
-2. 只从根节点 `FormMetadata/EntityId` 解析实体元数据标识（**不使用**模板页面或
-   布局中的 EntityId）。
-3. 按该实体标识获取实体元数据 XML。
-4. 两份 XML 合并转换为一篇统一文档（`data` 即文档本身）。
+#### `env remove` / `env default`（规划中）
 
-根节点缺少 `EntityId` 时返回 `METADATA_NOT_FOUND`，提示可改用 `--format xml`
-查看原始表单元数据。
+`env remove --id <ID>` 与 `env default --id <ID>` 均为规划能力：返回 `COMMAND_NOT_IMPLEMENTED`（exit 2）。删除环境请手工编辑 `environments.json`；需要默认环境请 `env add ... --set-default` 或手工修改 `config.json` 的 `defaultEnv`。
 
-#### 5.3.2 `metadata entity`
+### 5.2 workspace 工作区注册表
+
+| 命令 | 说明 | 输出 `data` |
+| --- | --- | --- |
+| `workspace list` | 列出 registry 原始条目 | `{ "workspaces": [ { "id": "prod", "path": "D:\\..." } ] }` |
+| `workspace show --path <PATH>` | 查找某路径绑定的环境；未注册报 `WORKSPACE_NOT_FOUND`（details 含 `path`、`workspaces` 与修复提示） | `{ "workspace": { "id": "prod", "path": "D:\\..." } }` |
+| `workspace add --id <ENV> --path <DIR>` | 绑定/覆盖；环境必须存在（否则 `ENV_NOT_FOUND`，提示先 `env add`）；目录必须存在（否则 `WORKSPACE_NOT_FOUND`） | `{ "workspace": { "id": "prod", "path": "<绝对路径>" } }` |
+
+- 相对路径按当前工作目录拼接为绝对路径后保存，不做 canonicalize；registry 中保留未知字段。
+- `workspace remove` / `workspace scan`：规划命令，报 `COMMAND_NOT_IMPLEMENTED`，hint 提示手工编辑 `workspaces-registry.json`。
+- 这些命令不需要完整配置，也不访问网络。
+
+### 5.3 metadata 元数据
+
+远程元数据 → 统一 JSON 文档（schemaVersion 1）。`metadata` 的三个子命令：
 
 ```powershell
-cosmic-dev-tool metadata entity --entity kdtest_bill --env demo_uat
-cosmic-dev-tool metadata entity --entity kdtest_bill --env demo_uat --format xml
+cosmic-dev-tool metadata form   --form <FORM_ID>   [--format json|xml] [--summary] [--env <ID> | --workspace <DIR>]
+cosmic-dev-tool metadata entity --entity <ENTITY_ID> [--format json|xml] [--summary] [--env <ID> | --workspace <DIR>]
+cosmic-dev-tool metadata local  --file <XML_FILE> [--format json|xml] [--summary]
 ```
 
-按传入的实体元数据标识直接获取并转换为统一文档，不再从表单推导。
-（实体 XML 根节点 `Id`/`Key` 决定文档 `docId`。）
+参数与约束：
 
-#### 5.3.3 `metadata local`
+- `--format` 默认 `json`，可选 `xml`。
+- `--summary` 与 `--format xml` 同时使用 ⇒ `FORMAT_CONFLICT`（exit 2）。
+- 远程 `form`/`entity` **必须显式**给出 `--env` 或 `--workspace`（CLI 参数），否则 `INVALID_ARGUMENT`；`metadata local` 完全离线，不读配置、不要求登录。
+- `--output` 行为见 4.4。
+- `metadata form` 需要 `form` 标识（`fnumber`/`fname` 或表单标识，按接口规则）；`metadata entity` 的 `--entity` 直接作为实体标识请求实体接口（可接受 `fnumber` 或 `EntityId` 字符串）。
 
-```powershell
-cosmic-dev-tool metadata local --file "D:/.../metadata/demo_paybill.dym"
-cosmic-dev-tool metadata local --file "D:/.../FormMetadata.xml" --output out.json
-cosmic-dev-tool metadata local --file "D:/.../FormMetadata.xml" --format xml --output out.xml
-```
+#### `metadata form` 流程
 
-支持三类根节点，按实际 XML 自动分派：
+1. 获取表单 XML（`metadata/forms/{form}.xml`）。若 `--format xml`，直接输出/落盘原始字节。
+2. 解析 XML 根节点的 `EntityId`（仅支持 `FormMetadata` 根；其它根 ⇒ `UNSUPPORTED_METADATA_ROOT` exit 5；XML 非法 ⇒ `RESPONSE_INVALID_XML`）。
+3. 依据 `EntityId` 解析实体标识并获取实体 XML：
+   - `EntityId` 符合元数据键字符集（`^[A-Za-z0-9_.-]+$`）时先直接作为实体标识拉取；
+   - 直接拉取失败、且 `EntityId` 也是内部 ID（长度≥4，仅 `[0-9A-Za-z/+=]`）、并且配置了 `sql_api_url` 时，通过只读 SQL 反查：
+     `SELECT fnumber FROM t_meta_entitydesign WHERE fid = '<EntityId>';`
+     取 `fnumber` 后再拉取实体；若反查无结果则回退直接拉取并抛出原始错误；
+   - `EntityId` 不像元数据键时：若为内部 ID 且配置了 SQL API，同样走反查；否则直接拉取实体；
+   - 反查 SQL 本身失败会直接报错（不会静默回退）。
+4. 表单节点与实体节点合并转换为一个统一 JSON 文档（sources 记录表单 XML 与实体 XML`）。
+5. `--summary` 时输出摘要。
 
-| 根节点 | 输入 | 输出 |
-|---|---|---|
-| `FormMetadata` | 表单 XML | 表单统一文档（无实体层时仅页面结构） |
-| `EntityMetadata` | 实体 XML | 实体统一文档 |
-| `DeployMetadata` | 本地部署 `.dym` | 部署文档（内含各设计项配对的子文档） |
+#### `metadata entity` 流程
 
-`--format xml` 原样输出文件字节，不做解析。文件不存在返回
-`LOCAL_FILE_READ_FAILED`（exit 5）；不支持的其他根节点返回
-`CONFIG_INVALID` 并给出 `rootTag`。
+直接以 `--entity` 拉取实体 XML，转换统一文档；`--summary` 可选；`--format xml` 输出原始字节（无需解析）。
 
-部署文件处理：把同 `Number` 的 `DesignFormMeta` 与 `DesignEntityMeta` 配对，
-复用表单/实体转换生成子文档；扩展表单中 `ParentId` 指向基础表单容器的控件
-无法挂入当前控件树时，保留在 `pages[].orphanControls`（含 `parentId` 与
-`xmlAttributes`），不丢弃 XML 信息。
+#### `metadata local` 流程
 
-#### 5.3.4 统一 JSON 文档结构
+1. 读取 `--file`（相对路径按当前工作目录解析）；读取失败 ⇒ `LOCAL_FILE_READ_FAILED`（exit 5）。
+2. `--format xml`：原样输出文件字节（不解析、不做 UTF-8 校验）。
+3. `--format json`：去 BOM 后按 UTF-8 解码（失败 ⇒ `RESPONSE_INVALID_XML`），按根元素分派：
+   - `<FormMetadata>` → 表单文档；
+   - `<EntityMetadata>` → 实体文档；
+   - `<DeployMetadata>` → 部署文档；
+   - 其它根元素 ⇒ `CONFIG_INVALID`（exit 2，details 含 `rootTag`）；XML 解析失败 ⇒ `INTERNAL_ERROR`（exit 1）。
+4. `--summary` 时输出摘要（结构见下）。
 
-详细设计见 [元数据统一JSON结构设计.md](design/元数据统一JSON结构设计.md)，
-完整样例见 [unified-metadata-sample.json](design/samples/unified-metadata-sample.json)。
-顶层结构：
+#### 统一 JSON 文档结构（概要）
+
+顶层字段：
 
 | 字段 | 说明 |
-|---|---|
-| `docId` | 文档标识：表单取根节点 `Key`；实体取 `Key` 或 `Id`；部署取首个设计 `Number` |
-| `meta` | `sources`（来源路径/根标签/角色）、`schemaVersion`、`truncated`、`stats`、`views` |
-| `identity` | 元数据标识与版本信息（id/masterId/bizAppId/version 等） |
-| `classification` | `domain`（form/entity/deploy）、`role`、`views`、`hasEntityLayer`、`hasLayout` |
-| `businessObjects` | 实体层：主实体/单据体/子单据体及其字段、操作、权限、规则（不扁平化） |
-| `pages` | 表单层：页面、控件树、控件属性、数据绑定、页面-实体关联 |
-| `relations` | 字段/控件/扩展等关联关系 |
-| `extensions` | 扩展元素清单 |
-| `deploy` | 仅部署文档：部署头信息与 `designs[]`（role/kind/design/document） |
+| --- | --- |
+| `docId` | 文档标识（由来源与角色派生，便于追溯） |
+| `meta` | `{ sources[], schemaVersion, truncated, stats, views }`；`sources[]` 记录源文件路径、根标签、角色（如 meta/form/entity/deploy 等） |
+| `identity` | 表单/实体/部署的身份信息（标识、名称、key、编号等） |
+| `classification` | `{ domain: "form" | "entity" | "deploy", role, views, hasEntityLayer, hasLayout }` 等分类与投影视图标记 |
+| `businessObjects[]` | 业务对象层（主实体/单据体/子单据体、字段、操作、权限、规则等）；`storage: { dbRoute, tableName }` 描述落表位置；每个对象带 `id/key/name/kind`、`fieldCount` 等 |
+| `pages[]` | 页面/布局层：页面、控件树、控件属性、数据绑定、`page.entityId` 关联 |
+| `relations` | 对象引用/关联关系 |
+| `extensions` | 扩展/二开信息 |
+| `deploy` | 仅部署文档：头信息 + `designs[]`（`role`、`kind`、`design`、`document`） |
 
-实体文档的数据库路由取 `data.businessObjects[].storage.dbRoute`，表名取
-`storage.tableName`。表单文档的页面控件与实体字段分离存放在 `pages` 与
-`businessObjects`，通过 `relations` 和 `page.entityId` 关联。
+- 完整规范、字段语义与示例见 `design/元数据统一JSON结构设计.md` 与 `design/samples/unified-metadata-sample.json`。
+- 业务对象层不做扁平化；表结构/字段的 `storage.dbRoute`、`tableName` 直接用于拼接 `sql columns` / `sql query` 参数。
+- 输出规模较大时文档会标记 `meta.truncated`（若发生截断）。
 
-`--summary` 摘要保留 `docId`、`schemaVersion`、`stats`、`views`、完整
-`identity` 与 `classification`，以及每个业务对象的概要：`id/key/name/kind`、
-`storage`、`fieldCount`、`entries[]`（`key/name/kind/tableName/fieldCount`）；
-不包含完整字段清单、操作、权限、控件树与 `pages`。部署文档的 `deploy.designs[]`
-同样只保留角色、标识、模型类型与子文档业务对象概要。
+#### `--summary` 摘要结构
 
-#### 5.3.5 元数据标识检索与获取流程
+摘要保留：
 
-Metadata 模块不提供搜索命令；名称/标识模糊查询走预置 SQL，流程如下：
+- `docId`、`meta.schemaVersion`、`meta.stats`、`meta.views`；
+- 完整的 `identity`、`classification`；
+- `businessObjects[]` 概要：每个对象仅 `id/key/name/kind`、`storage`、`fieldCount`，以及 `entries[]{ key, name, kind, tableName, fieldCount }`；
+- 部署文档：`deploy.designs[]` 仅保留角色、标识、模型类型与子文档的业务对象概要。
 
-```text
-sql preset --type getMetaInfoByNumberOrNameLike --keyword <关键字>
-        ↓
-读取候选列表（fid/fname/fnumber/fmodeltype 等）
-        ↓
-候选唯一？ 否 → 由开发人员或 Agent 根据候选信息显式选择（工具不默认取第一条）
-        ↓
-metadata form --form <表单元数据标识>
-        ↓
-从表单根节点解析实体元数据标识
-        ↓
-metadata entity --entity <实体元数据标识>
-```
+摘要**不含**完整字段/操作/权限/控件树/`pages` 明细，适合先看结构再按需取全量。
 
-约束：不得用扩展标识或布局标识代替实体元数据标识；`metadata entity` 只按
-传入的实体标识获取，不再自行推导。
+#### 元数据典型错误
 
-### 5.4 `sql`：查询
+| 错误码 | 退出码 | 场景 |
+| --- | --- | --- |
+| `INVALID_ARGUMENT` | 2 | 远程命令未显式给出 `--env`/`--workspace` |
+| `FORMAT_CONFLICT` | 2 | `--summary` 与 `--format xml` 同用 |
+| `CONFIG_INVALID` | 2 | `metadata local` 的 XML 根元素不受支持（details.rootTag，可用 `--format xml` 原样读取） |
+| `LOCAL_FILE_READ_FAILED` | 5 | 本地文件不存在/不可读 |
+| `RESPONSE_INVALID_XML` | 5 | 远程响应或本地 JSON 解析时 XML 非法/非 UTF-8 |
+| `UNSUPPORTED_METADATA_ROOT` | 5 | 表单根元素不是 `FormMetadata` |
+| `METADATA_NOT_FOUND` | 6 | 表单 XML 缺少 `EntityId`，或实体查不到（hint 建议 `--format xml` 查看原始内容） |
+| `METADATA_API_ERROR` | 4 | 元数据接口返回业务失败（HTTP 层错误另见 `HTTP_*`） |
 
-#### `sql query` — 自定义 SQL / SQL 文件
+> 元数据接口的业务失败不会返回部分文档；需要排查原始内容时加 `--format xml`。
+
+### 5.4 sql 只读查询
+
+所有远程 SQL 命令共用前置条件：
+
+- 环境已配置 `sql_api_url`，否则 `SQL_API_URL_MISSING`（exit 3）；
+- 应用凭据有效（AppToken + AccessToken，`KERPSESSIONID{tenantid}` cookie）；
+- SQL 通过本地只读守卫 `guard_read_only`；`--db-route` 必须符合 `^[A-Za-z0-9_.-]+$`。
+
+#### 5.4.1 只读守卫规则（`sql query` / `columns` / `preset` 生成的 SQL 同样校验）
+
+- 跳过字符串字面量与 `--`、`/* */` 注释中的内容；未闭合注释/字符串 ⇒ `SQL_REJECTED`；
+- 首个关键字必须是 `SELECT` 或 `WITH`；
+- 禁止 DML：`INSERT/UPDATE/DELETE/MERGE/UPSERT`；
+- 禁止 DDL：`CREATE/ALTER/DROP/TRUNCATE/RENAME`；
+- 禁止权限/过程/会话类：`GRANT/REVOKE/CALL/EXEC/EXECUTE/DECLARE/SET/USE`；
+- 禁止导出/文件类：`INTO/OUTFILE/DUMPFILE/LOAD_FILE/OPENROWSET/OPENQUERY/BULK`；
+- 禁止延时函数：`WAITFOR/SLEEP/BENCHMARK`；
+- 禁止 `sp_` / `xp_` 前缀的过程调用；
+- 禁止 `FOR UPDATE`、`FOR SHARE`、`LOCK IN SHARE MODE`；
+- 禁止 `SELECT *`（含 `SELECT DISTINCT *`、`t.*`、选择列表中的 `, *`；`COUNT(*)` 不算）；
+- 禁止占位符 `?`（⇒ `SQL_PLACEHOLDER_NOT_SUPPORTED`）与多语句（分号后仍有非分号 token；末尾单个分号可保留）；
+- 其他非 SELECT 首关键字（`SHOW/DESC/DESCRIBE/EXPLAIN` 等）⇒ `SQL_REJECTED`。
+
+> 守卫是**关键字级**防护，不能替代数据库侧只读账号权限；请始终使用只读数据源与最小权限账号。
+
+`SQL_REJECTED` 的 `details` 形如 `{ "reason": "DML_KEYWORD", "keyword": "DELETE", "position": 0 }`；`reason` 取值：`DML_KEYWORD`、`DDL_KEYWORD`、`PRIVILEGE_KEYWORD`、`PROCEDURE_KEYWORD`、`NON_SELECT_KEYWORD`、`FILE_KEYWORD`、`DELAY_FUNCTION`、`SELECT_STAR`、`LOCK_CLAUSE`、`MULTI_STATEMENT`、`PLACEHOLDER`、`UNTERMINATED_*` 等。
+
+#### 5.4.2 `sql query`
 
 ```powershell
-cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat
-cosmic-dev-tool sql query --db-route sys --file query.sql --env demo_uat
-cosmic-dev-tool sql query --db-route sys --sql "SELECT 1" --dry-run   # 仅守卫+路由校验
-cosmic-dev-tool sql query --db-route sys --sql "SELECT fid FROM t_sec_user;" --env demo_uat --max-rows 100 --retry 2
-cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;" --env demo_uat --output result.json
+cosmic-dev-tool sql query --db-route "your_db_route" --sql "SELECT id, name FROM t_demo LIMIT 10;"
+cosmic-dev-tool sql query --db-route "your_db_route" --file .\query.sql --max-rows 100
+cosmic-dev-tool sql query --db-route "your_db_route" --sql "SELECT 1;" --dry-run
 ```
 
-- `--db-route` 必填，工具**不自动推断**；可从实体统一文档
-  `data.businessObjects[].storage.dbRoute` 获取（也可先查 `metadata entity`）。
-- `--sql` 与 `--file` 互斥且必填其一。
-- `--dry-run` 只做守卫与路由校验：不加载配置、不发 HTTP、无需 `--env`。
-- `--max-rows <n>` 必填大于 0；在服务端返回后本地截断 `rows`，此时输出增加
-  `truncated: true` 与 `totalRowCount`，并在 stderr 输出 `SQL_ROWS_TRUNCATED` 告警
-  （不限制服务端实际返回行数）。
-- `--retry <n>` 默认 `1`，最大按 `5` 处理，`0` 关闭自动重试；仅对
-  `details.retryable == true` 的瞬时错误重试，指数退避并带抖动；每次重试在 stderr
-  输出 `SQL_RETRY` 告警。
+| 参数 | 说明 |
+| --- | --- |
+| `--db-route` | 必填；数据源路由 |
+| `--sql <SQL>` 或 `--file <FILE>` | 二选一；`--file` 相对当前工作目录；读失败/非 UTF-8 ⇒ `SQL_FILE_READ_FAILED`（exit 2）；冲突 ⇒ `SQL_INPUT_CONFLICT`，都缺 ⇒ `SQL_INPUT_REQUIRED` |
+| `--max-rows <N>` | 可选；正整数（0 ⇒ `INVALID_ARGUMENT`）；对服务端返回行做本地截断 |
+| `--dry-run` | 只做参数校验与本地只读守卫，**不加载配置、不发 HTTP**，返回 `{ allowed: true, normalizedFirstKeyword: "SELECT" | "WITH", dbRoute }` |
+| `--retry <N>` | 可重试错误的重试次数，默认 1，上限 5 |
 
-**只读守卫规则**（命中返回 `SQL_REJECTED`，exit 7；`details.reason` 给出原因）：
+- 校验顺序：`--max-rows` 合法性 → 读取/检查 SQL 输入 → `--db-route` 合法性 → 只读守卫 → `--dry-run` 返回或继续远程流程。
+- 远程结果若行数 > `--max-rows`：本地截断 `rows`、`rowCount` 改为实际返回条数，`data` 增加 `"truncated": true`、`"totalRowCount": 原行数`，stderr 输出 `SQL_ROWS_TRUNCATED` 警告。
 
-- 首关键字必须为 `SELECT` 或 `WITH`（`WITH` 内部的 DML/DDL 同样拒绝）
-- 拒绝：INSERT/UPDATE/DELETE/MERGE、CREATE/ALTER/DROP/TRUNCATE/RENAME、
-  GRANT/REVOKE、CALL/EXEC/DECLARE/SET/USE、INTO/OUTFILE/LOAD_FILE、
-  FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE、SLEEP/BENCHMARK/WAITFOR、
-  `sp_`/`xp_` 过程
-- 拒绝多语句与 `?` 占位符（`SQL_PLACEHOLDER_NOT_SUPPORTED`）
-- 拒绝 `SELECT *`（`details.reason = "SELECT_STAR"`）：包含 `SELECT *`、
-  `SELECT DISTINCT *`、`SELECT ALL *`、`t.*` 与选择列表中的 `, *`；
-  `COUNT(*)`、乘法表达式、字符串/注释中的 `*` 不误判
-- 语句首 token 为 `SHOW`/`DESC`/`DESCRIBE`/`EXPLAIN` 时拒绝；
-  `ORDER BY col DESC` 合法
-- 字符串、`--`/`/* */` 注释内的关键字不会被误判
-
-**SQL 错误分类**（`error.details` 始终包含 `endpoint/httpStatus/apiErrorCode/apiMessage`，
-`apiMessage` 超过 500 字符时截断并标记 `apiMessageTruncated: true`）：
-
-| `error.code` | 退出码 | 触发场景 | 关键详情 |
-|---|---|---|---|
-| `SQL_API_UNAVAILABLE` | 4 | 服务端瞬时不可用（Dubbo 服务不可用/invoker 列表为空/超时/连接拒绝等） | `errorClass=TRANSIENT`、`retryable=true`（会按 `--retry` 重试） |
-| `SQL_API_ERROR` | 4 | 其他 API 错误；dbRoute 未配置数据源 | 路由错误时 `errorClass=ROUTE_UNAVAILABLE`，不可重试 |
-| `SQL_REJECTED` | 7 | 本地守卫拒绝；或服务端 KSQL 限制器拒绝（如 KSQL disable select *） | 服务端拒绝时 `errorClass=SERVER_GUARD`、`origin=server` |
-| `SQL_EXECUTION_FAILED` | 4 | 表/列不存在、语法错误 | `reason=OBJECT_NOT_FOUND`/`COLUMN_NOT_FOUND`（附 `objectName`）或 `SYNTAX_ERROR` |
-| `SQL_PERMISSION_DENIED` | 4 | 数据库权限不足 | `errorClass=PERMISSION` |
-
-错误 `message` 只保留首条有效错误摘要（最多 300 字符），检测到 TraceId 时追加
-`(TraceId=...)`，不再把整段 Java 堆栈塞进 `message`。
-
-成功输出：
+**输出结构**（`sql query` 与 `sql preset` 结果对象的基础字段）：
 
 ```json
 {
-  "dbRoute": "sys",
-  "sql": "SELECT ...",
+  "dbRoute": "your_db_route",
+  "sql": "SELECT 1;",
   "rowCount": 1,
-  "columns": ["fid", "fnumber"],
-  "rows": [ { "fid": "1", "fnumber": "administrator" } ],
-  "api": { "errorCode": "0", "message": "...", "status": true },
-  "elapsedMs": 210
+  "columns": ["1"],
+  "rows": [["1"]],
+  "api": { "errorCode": "0", "message": "", "status": 200 },
+  "elapsedMs": 120
 }
 ```
 
-#### `sql columns` — 查询表字段清单
+- `columns` 为列名数组；`rows` 为二维数组（值以字符串/JSON 原样返回，NULL 为 `null`）；
+- `api.errorCode` / `message` / `status` 保留服务端原始返回，便于排障；
+- 错误对象 `details` 始终包含 `endpoint`、`httpStatus`、`apiErrorCode`、`apiMessage`（过长时截断并附 `apiMessageTruncated: true`）；`message` 取首条有效摘要（≤300 字符），检测到 TraceId 时追加 `(TraceId=...)`。
+
+**SQL 错误分类**：
+
+| 错误码 | 退出码 | details/errorClass | 场景与重试 |
+| --- | --- | --- | --- |
+| `SQL_API_UNAVAILABLE` | 4 | `errorClass: TRANSIENT`，`retryable: true` | 服务端瞬时不可用（invoker/空 provider/超时/连接拒绝等） |
+| `SQL_API_ERROR` | 4 | 路由未配置数据源时 `errorClass: ROUTE_UNAVAILABLE`（不可重试） | 其它 API 错误 |
+| `SQL_REJECTED` | 7 | 本地：原因见上；服务端 KSQL 拒绝：`errorClass: SERVER_GUARD`、`origin: server` | 本地或服务端拒绝执行 |
+| `SQL_EXECUTION_FAILED` | 4 | `reason: OBJECT_NOT_FOUND`（附 `objectName`）/`COLUMN_NOT_FOUND`（附 `objectName`）/`SYNTAX_ERROR` | 表/列不存在、语法错 |
+| `SQL_PERMISSION_DENIED` | 4 | `errorClass: PERMISSION` | 无权限访问对象 |
+
+#### 5.4.3 `sql columns`
 
 ```powershell
-cosmic-dev-tool sql columns --db-route sys.meta --table t_meta_entitydesign --env demo_uat
-cosmic-dev-tool sql columns --db-route sys --table t_demo --dialect oracle --schema APPDATA --env demo_uat
+cosmic-dev-tool sql columns --db-route "your_db_route" --table t_demo
+cosmic-dev-tool sql columns --db-route "your_db_route" --table t_demo --dialect oracle --schema cmhk
 ```
-
-- 按 `--dialect`（`mysql` 默认、`oracle`、`postgres`/`pg`、`sqlserver`/`mssql`、
-  `dm`/`dameng`）生成查询数据库元数据的只读 SQL，再经只读守卫与远程查询返回列清单。
-- `--table` 与可选 `--schema` 仅接受字母、数字、`_`、`$`；非法标识直接返回
-  `INVALID_ARGUMENT`（`reason=INVALID_IDENTIFIER`，exit 2），不会发起远程调用。
-- 支持 `--retry <n>`（默认 `1`）。
-- 输出在通用 SQL 结果结构上增加 `dialect`、`table`、可选 `schema` 与 `columnCount`。
-
-#### `sql preset` — 预置查询
-
-```powershell
-cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
-```
-
-当前预置类型 `getMetaInfoByNumberOrNameLike` 按元数据标识/名称关键字返回候选。
-`sql preset` 支持 `--retry <n>`（默认 `1`）。
-
-`sql query`、`sql columns` 与 `sql preset` 都支持 `--output <path>`：把完整 JSON
-信封写入文件，stdout 仍打印信封（加 `--output-summary` 时仅打印文件摘要），
-行为与 `lib` 一致。
-
-输出：
-
-```json
-{
-  "presetType": "getMetaInfoByNumberOrNameLike",
-  "keyword": "barcode",
-  "rowCount": 2,
-  "columns": ["fid", "fname", "fnumber", "fmodeltype"],
-  "rows": [ { "fid": "...", "fnumber": "...", "fname": "...", "fmodeltype": "..." } ],
-  "api": { "errorCode": "0", "message": "...", "status": true },
-  "elapsedMs": 180
-}
-```
-
-服务端返回单个对象时也归一化为单元素数组，调用方始终按 `rows[]` 处理。
-
-### 5.5 `lib`：JAR 索引与源码
-
-索引数据库：`db/{env_id}-lib.db`（SQLite，按环境隔离）。
-
-#### `lib init` — 建立索引
-
-```powershell
-cosmic-dev-tool lib init            # 首次；已存在数据库时报 LIB_DB_EXISTS
-cosmic-dev-tool lib init --force    # 删除重建（源码缓存会丢失）
-```
-
-扫描 `lib_dir` 全部 `*.jar`（含嵌套 jar，`!` 连接路径，默认最深 3 层）。
-同名类去重规则：mtime 最新 → 非 sources.jar → relativePath 字典序小。
-
-输出：
-
-```json
-{
-  "dbPath": "...\\db\\demo_uat-lib.db",
-  "env": "demo_uat",
-  "rootPath": "D:/Kingdee/.../lib",
-  "jarCount": 3713,
-  "classCount": 715710,
-  "nestedJarCount": 10,
-  "skippedJarCount": 0,
-  "durationMs": 80471
-}
-```
-
-损坏/过深的 jar 会被跳过并告警；`skippedJarCount > 0` 时 exit 8（部分成功）。
-
-#### `lib sync` — 增量同步
-
-```powershell
-cosmic-dev-tool lib sync --preview   # 只预览差异，不写库
-cosmic-dev-tool lib sync
-```
-
-按 relativePath + SHA-256 判定新增/变更/删除，失效相关源码缓存。
-输出 `added/updated/removed/unchanged`、对应 jar 相对路径列表、`classCount`、
-`cacheInvalidated`、`preview`、`skippedJarCount`、`durationMs`，以及差异明细
-`jarList[]`：
-
-| 字段 | 说明 |
-|---|---|
-| `catalog` | JAR 分类目录（相对 `lib_dir`） |
-| `jarName` | JAR 文件名 |
-| `sha256` | 当前文件 SHA-256；删除项为 `null` |
-| `oldSha256` | 索引中的旧 SHA-256；新增项为 `null` |
-| `updateTime` | 文件更新时间（UTC ISO-8601），未知时为 `null` |
-
-#### `lib find` — 查找类
-
-```powershell
-cosmic-dev-tool lib find --class kd.bos.entity.datamodel.IDataModel
-cosmic-dev-tool lib find --class IDataModel    # 简单名，多匹配时 ambiguous=true
-cosmic-dev-tool lib find --class IDataModel --package kd.bos.entity.datamodel --jar-name bos-entity-metadata-8.0.jar
-```
-
-`--package`、`--jar-name` 为精确过滤条件，可与简单名组合缩小范围。
-每次匹配包含 `className/simpleName/packageName/jarId/jarName/jarPath/
-relativePath/jarSha256/nestedDepth/classEntry/sourceStatus`。
-未命中返回 `LIB_CLASS_NOT_FOUND`（exit 6），`details` 回显类名与过滤条件。
-
-#### `lib source` — 获取源码
-
-```powershell
-cosmic-dev-tool lib source --class kd.bos.entity.datamodel.IDataModel
-cosmic-dev-tool lib source --class com.foo.Bar --jar-name demo-api-1.0.jar
-cosmic-dev-tool lib source --class com.foo.Bar --jar-id <sha256>  # 与 --jar-name 互斥
-cosmic-dev-tool lib source --class com.foo.Bar --force               # 跳过缓存
-```
-
-源码获取顺序：
-
-1. 工作区项目源码（注册表绑定；多处候选取最短路径并告警）
-2. 本地缓存（jar SHA 校验）
-3. 同名 sources.jar（同目录 + artifact 前缀配对）
-4. CFR 反编译 class（超时 120s；成功写入缓存）
-
-输出 `className/packageName/source/sourceInfo`，`sourceInfo` 字段：
-
-| 字段 | 说明 |
-|---|---|
-| `sourceType` | `project` / `cache` / `sources_jar` / `decompile` |
-| `jarId` / `jarName` / `jarSha256` | 实际命中的 JAR；项目源码为 `null` |
-| `classEntry` | Class 在 JAR 中的条目路径；项目源码可为 `null` |
-| `sourcePath` | 项目源码绝对路径；非项目源码为 `null` |
-| `cached` | 是否命中源码缓存 |
-| `totalLines` / `returnedLines` / `truncated` | 源码行数信息（当前不截断） |
-
-`--jar-id` 与 `--jar-name` 只能传其一（同时传返回 `INVALID_ARGUMENT`）；
-`--jar-id` 不存在返回 `JAR_NOT_FOUND`。
-
-#### 规划能力
-
-`lib methods|fields|hierarchy|references|annotations|dependencies` 已在正式设计
-文档中保留，当前返回 `COMMAND_NOT_IMPLEMENTED`（exit 2），并回显 `command`
-与 `class`。
-
-### 5.6 `monitor`：Monitor Eye 日志查询
-
-Monitor Eye 服务地址由环境配置的 `domain` 拼接 `/monitor/eye`，使用环境中的
-`monitor_user` / `monitor_password` 登录。该凭据与会话**独立于**苍穹应用
-`user`/`appId`/`appSecret` 与 token，`monitor` 命令不要求配置应用密钥。
-
-#### 通用认证与验证码参数
-
-以下参数可同时用于 `monitor login` 与 `monitor query`：
 
 | 参数 | 说明 |
-|---|---|
-| `--force-relogin`（别名 `--force`） | 忽略当前会话缓存，强制重新登录 |
-| `--captcha <文本>` | 人工识别出的验证码文本；用于服务端启用验证码时的二次调用 |
-| `--login-id <id>` | 与 `--captcha` 联用的 `loginId`；缺省使用本次 `verifyCode` 返回值 |
-| `--captcha-image <path>` | 验证码图片保存路径；缺省 `db/monitor-captcha-<env>.jpg` |
-| `--no-ocr` | 兼容参数；当前版本未内置 OCR 引擎，始终使用人工验证码流程 |
+| --- | --- |
+| `--db-route` | 必填 |
+| `--table` | 必填；安全标识符 `[A-Za-z0-9_$]+`（两端去空白），否则 `INVALID_ARGUMENT`（`reason: INVALID_IDENTIFIER`） |
+| `--dialect` | `mysql`（默认）、`oracle`、`postgres`、`sqlserver`、`dm`；解析不区分大小写，支持别名 `my-sql/ora/postgresql/pg/sql-server/mssql/dameng` |
+| `--schema` | 可选；安全标识符，空串视为未提供；同表名的安全校验 |
+| `--retry` | 默认 1 |
 
-**验证码限制**：当前版本不包含自动 OCR，也**不会阻塞等待 stdin**。当服务端返回
-`enable=true` 时，首次调用返回可恢复错误 `MONITOR_CAPTCHA_REQUIRED`（exit 3），
-`error.details` 提供 `loginId` 与 `captchaImage` 路径；人工查看图片后，带上
-`--captcha` 与 `--login-id` 重新执行同一命令完成登录：
+行为与方言差异（工具按方言生成只读列清单 SQL，再走远程查询）：
 
-```powershell
-# 首次：获取并保存验证码图片
-cosmic-dev-tool monitor login
-# 返回 MONITOR_CAPTCHA_REQUIRED，details.captchaImage 指向图片，details.loginId 为登录会话标识
+- **mysql**：查询 `information_schema.COLUMNS`，未给 schema 时用 `DATABASE()`；列含 `COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, COLUMN_COMMENT`，按 `ORDINAL_POSITION` 排序；
+- **oracle / dm**：表名与 schema 转大写；给 schema 时查 `all_tab_columns` + `all_col_comments`（按 `owner`），未给时查 `user_tab_columns` + `user_col_comments`；按 `COLUMN_ID` 排序；
+- **postgres**：表名与 schema 转小写；查 `pg_catalog.pg_class/pg_attribute/pg_type/pg_description`，未给 schema 不加 schema 过滤；按 `attnum` 排序；
+- **sqlserver**：查 `INFORMATION_SCHEMA.COLUMNS`；schema 原样匹配，未给时不过滤 schema；按 `ORDINAL_POSITION` 排序。
 
-# 再次：提交人工识别的验证码
-cosmic-dev-tool monitor login --captcha <验证码> --login-id <loginId>
-```
-
-#### `monitor login` — 登录并建立会话
-
-```powershell
-cosmic-dev-tool monitor login
-cosmic-dev-tool monitor login --force-relogin
-```
-
-成功输出：
+**输出**：基础 SQL 结果对象 + 附加字段：
 
 ```json
 {
-  "env": "demo_uat",
-  "monitorUrl": "https://example.com/ierp/monitor/eye",
-  "username": "admin",
-  "sessionReused": false,
-  "sessionCached": true
+  "dbRoute": "your_db_route",
+  "sql": "SELECT ... FROM information_schema.COLUMNS ...",
+  "rowCount": 12,
+  "columns": ["COLUMN_NAME", "..."],
+  "rows": [["ID", "..."], ["NAME", "..."]],
+  "api": { "errorCode": "0", "message": "", "status": 200 },
+  "elapsedMs": 150,
+  "dialect": "mysql",
+  "table": "t_demo",
+  "columnCount": 12
 }
 ```
 
-- 默认优先复用本地会话缓存；复用前调用 `/user/info`（失败时回退 `/hasToken`）向服务端校验。
-- 会话缓存位于 `db/monitor-session-{env_id}-{userHash}.json`，按环境、base URL、用户名隔离，
-  版本化存储，TTL 30 分钟（1800 秒），文件写入采用原子替换。
-- 并发登录使用文件锁，避免同一环境/账号同时刷新会话；缓存读写失败不会泄露会话内容。
-- 登录流程：`/verifyCode` → `/getPublicKey`（GET 返回非 JSON 时回退 POST 表单）→ RSA-OAEP/SHA-1
-  加密密码 → `/login`；要求响应 `code == 0` 且携带 `monitor-csrf-token` 与认证 Cookie。
+- `schema` 仅在非空时出现；`columnCount` 等于 `rowCount`（列数，不是字段总数）。
 
-#### `monitor query` — 查询日志并自动分析
+#### 5.4.4 `sql preset`
+
+执行苍穹预置查询（例如按名称/编号模糊查元数据标识）。
 
 ```powershell
-cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --hours 24
-cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --keyword PkUtil --hours 24 --raw 5
-cosmic-dev-tool monitor query --start-time "2026-12-24 10:00:00" --trace-id bf94dffc1e3146ce
+cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword "t_demo"
 ```
 
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `--trace-id <id>`（别名 `--trace`） | 无 | Monitor Eye TraceId |
-| `--keyword <text>` | 无 | 关键字；首次服务端查询无命中且有关键字时，自动去掉关键字重查并在本地过滤 |
-| `--start-time <time>` | 无 | 开始时间，本地时间 UTC+8，格式 `YYYY-MM-DD HH:MM:SS` |
-| `--hours <n>` | `1.0` | 未指定 `--start-time` 时查询最近 n 小时，支持小数，必须大于 0 |
-| `--size <n>` | `5000` | 服务端最大返回记录数，必须大于 0 |
-| `--raw <n>` | `0` | 在 `data.records` 中附带前 n 条原始记录（0 表示不附带） |
+| 参数 | 说明 |
+| --- | --- |
+| `--type` | 必填；预置类型名，例如 `getMetaInfoByNumberOrNameLike` |
+| `--keyword` | 必填；关键字（两端空白会 trim；空值报 `INVALID_ARGUMENT`） |
+| `--retry` | 默认 1 |
 
-时间窗口发送给服务端时转换为 UTC ISO 格式（如 `2026-12-24T02:00:00.000Z`）。查询默认先调用
-`/logQuery`，HTTP 404 时回退 `/logQuery/query`；HTTP 401/403、认证重定向或业务码
-`50009`/`401`/`403`/`301` 时清除当前缓存并自动重登一次后重试，二次失败返回
-`MONITOR_SESSION_EXPIRED`。
+**输出**：`{ presetType, keyword, rowCount, columns, rows, api, elapsedMs }`（结果行通常包含 `fid/fname/fnumber/fmodeltype` 等，具体由服务端预置决定）。
 
-关键字回退：第一次带关键字查询返回空结果时，去掉关键字按相同时间窗口重查；随后对完整
-序列化记录做大小写不敏感子串过滤，输出 `keywordFallback: true`，并保留服务端未过滤总数
-`serverRecordCount` 与过滤后 `recordCount`。第二次请求失败时返回
-`MONITOR_KEYWORD_FALLBACK_FAILED`（不再退化为空成功）。
+### 5.5 lib JAR 索引与源码
 
-输出 `data` 字段：
+本地 SQLite 索引默认位于 `<tool_dir>/db/{env_id}-lib.db`；索引目录来自环境的 `lib_dir`（相对路径以 `tool_dir` 为基准），未配置或目录不存在 ⇒ `LIB_DIR_MISSING`（exit 3）。`lib` 命令不需要登录（不调用远程接口）。
 
-| 字段 | 说明 |
-|---|---|
-| `env` / `monitorUrl` / `username` | 当前环境、Monitor Eye 地址与登录用户 |
-| `traceId` / `keyword` | 查询条件；未提供时为 `null` |
-| `timeRange.start` / `timeRange.end` | 实际查询窗口（UTC ISO-8601，`.000Z`） |
-| `sessionReused` / `sessionRelogged` | 是否复用缓存、是否在查询过程中自动重登 |
-| `recordCount` / `serverRecordCount` | 最终返回记录数 / 服务端原始记录数 |
-| `keywordFallback` | 是否触发本地关键字回退过滤 |
-| `rawReturned` | 实际附带原始记录数（仅当 `--raw > 0` 时输出 `records` 数组） |
-| `analysis` | 自动分析结果，字段见下表 |
+**扫描规则**：
 
-`analysis` 结构（与既有 Python 分析契约一致）：
+- 递归发现 `lib_dir` 下的 `*.jar`（跟随符号链接关闭）；跳过目录：`db`、`logs`、`.git`、`target`、`node_modules`、`build`、`out`、`.gradle`（大小写不敏感严格按目录名匹配）；
+- 递归展开 JAR 内部嵌套的 `.jar`，相对路径用 `!` 拼接（如 `app.jar!BOOT-INF/lib/inner.jar`），嵌套深度不超过 `maxNestedJarDepth`（默认 3；0 表示不展开嵌套 jar）；
+- 跳过模块信息（`module-info.class`）与 `META-INF/versions/` 等版本目录下的类、以及不安全的归档条目名；只索引 `.class`；
+- 每个 jar 记录 `relativePath`（相对 `lib_dir`，嵌套用 `!` 连接）、`jarPath`（绝对路径）、`jarName`（顶层为文件名；嵌套为含 `!` 的相对展示名）、`jarId`（由 relativePath 派生的 SHA-256）、`jarSha256`、`nestedDepth`、`updateTime`、`catalog` 等；
+- 同一全限定类名在多个 jar 中出现时去重：优先更新 `updateTime`（jar 修改时间），再优先非 `-sources.jar`，再取相对路径字典序最小者；被遮蔽类不重复计数；
+- 读到损坏/无法打开的 jar 时计入 `skippedJarCount`，不中断整体扫描。
 
-| 字段 | 说明 |
-|---|---|
-| `total` | 分析记录总数 |
-| `trace_id` | 查询 TraceId |
-| `errors[]` | ERROR 级别日志（`message`/`className`/`methodName`/`time`/`cost`） |
-| `business_errors[]` | 非 ERROR 级别的业务报错（含 `level`，已去重） |
-| `sqls[]` | SQL 记录按耗时降序（`cost`/`datasource`/`sql`/`time`） |
-| `build_trees[]` | BuildTree 性能信息（`total`/`query`/`zip`/`size`） |
-| `context` | 从 `logtags` 提取的上下文（formId/formName/opKey/opMethod/appId/userName/tenantId 等） |
-| `summary` | 性能摘要：`total_cost_ms`/`build_tree_total_ms`/`slow_sql_count`/`db_cost_ms`/`redis_count`/`redis_ms`/`error_count`/`web_cost_ms`/`rpc_cost_ms` |
+`lib init`/`lib sync` 若 `skippedJarCount > 0`，向 stderr 输出一条 `PARTIAL_SUCCESS` 警告（`type:"warning"`），结果仍为 `success: true`，退出码为 **8**。
 
-输出支持统一 `--output` / `--output-summary`；stdout 仍为单个 JSON 信封。
-
-#### `monitor status` / `monitor logout`
+#### 5.5.1 `lib init`
 
 ```powershell
-cosmic-dev-tool monitor status
-cosmic-dev-tool monitor logout
+cosmic-dev-tool lib init --env prod
+cosmic-dev-tool lib init --env prod --force   # 删除并重建索引库
 ```
 
-- `status` 输出 `env`/`monitorUrl`/`username`/`cached`/`expired`/`valid`；其中 `valid`
-  仅在缓存存在、未过期且经服务端校验通过时为 `true`。
-- `logout` 清除当前环境/账号的本地会话缓存，输出 `cleared`（无缓存时为 `false`）。
+- 索引库已存在且未传 `--force` ⇒ `LIB_DB_EXISTS`（exit 3），避免误覆盖；
+- `--force` 删除旧库并全量重建（已缓存的源码/反编译结果清空）；
+- 没有任何 jar 时给出 `JAR_NOT_FOUND` 警告，仍可建空库（`jarCount = 0`）。
 
-#### Monitor Eye 错误码
+**输出 `data`**：
 
-| 错误码 | exit | 说明 |
-|---|---|---|
-| `MONITOR_CONFIG_MISSING` | 3 | 缺少 `monitor_user` / `monitor_password` |
-| `MONITOR_AUTH_FAILED` | 3 | 登录失败、密码错误、缺失 CSRF/Cookie 等（`details.stage`/`reason`） |
-| `MONITOR_CAPTCHA_REQUIRED` | 3 | 服务端启用验证码，需人工识别后带 `--captcha`/`--login-id` 重试 |
-| `MONITOR_SESSION_EXPIRED` | 3 | 自动重登后仍鉴权失败 |
-| `MONITOR_LOGIN_IN_PROGRESS` | 3 | 登录锁被其他进程占用 |
-| `MONITOR_QUERY_FAILED` | 4 | 查询接口 HTTP/业务错误（`details.apiCode`/`apiMessage`/`httpStatus`） |
-| `MONITOR_KEYWORD_FALLBACK_FAILED` | 4 | 关键字回退第二次请求失败 |
-| `MONITOR_RESPONSE_INVALID` | 5 | 登录或查询响应非 JSON / 结构不符合约定 |
-| `MONITOR_SESSION_IO_FAILED` | 5 | 会话缓存读写失败 |
-| `CONFIG_INVALID_MONITOR_USER` / `CONFIG_INVALID_MONITOR_PASSWORD` | 2 | 配置中 Monitor 字段格式非法 |
+```json
+{
+  "dbPath": "<tool_dir>/db/prod-lib.db",
+  "env": "prod",
+  "rootPath": "<lib_dir 绝对路径>",
+  "jarCount": 10,
+  "classCount": 12345,
+  "nestedJarCount": 2,
+  "skippedJarCount": 0,
+  "durationMs": 850
+}
+```
+
+`jarCount` 包含嵌套 jar；`nestedJarCount` 只计嵌套 jar；`classCount` 为去重后的类数。
+
+#### 5.5.2 `lib sync`
+
+```powershell
+cosmic-dev-tool lib sync --env prod
+cosmic-dev-tool lib sync --env prod --preview
+```
+
+- 索引库不存在 ⇒ `LIB_DB_NOT_INITIALIZED`（exit 3，hint：先 `lib init`）；
+- 按 `relativePath` + SHA-256 对比：新增、更新、删除、未变化；更新/删除的 jar 对应类清掉并失效对应源码/反编译缓存；
+- `--preview`：只计算差异，不写库、不失效缓存（`cacheInvalidated: 0`，`classCount` 为变更后候选类总数）；有跳过 jar 时不产生部分成功退出码。
+
+**输出 `data`**：
+
+```json
+{
+  "added": 1, "updated": 2, "removed": 0, "unchanged": 7,
+  "addedJars": ["a.jar"], "updatedJars": ["b.jar"], "removedJars": [],
+  "jarList": [
+    { "catalog": "", "jarName": "a.jar", "sha256": "…", "oldSha256": null, "updateTime": "2026-12-27T03:00:00Z" },
+    { "catalog": "lib", "jarName": "b.jar", "sha256": "…", "oldSha256": "旧sha256", "updateTime": "2026-12-27T03:00:00Z" },
+    { "catalog": "", "jarName": "c.jar", "sha256": null, "oldSha256": "旧sha256", "updateTime": null }
+  ],
+  "classCount": 12300,
+  "cacheInvalidated": 12,
+  "preview": false,
+  "skippedJarCount": 0,
+  "durationMs": 420
+}
+```
+
+`jarList` 列出发生变化的 jar（新增：`sha256` 有值、`oldSha256` 为 null；更新：两者都有值；删除：`sha256` 为 null、`oldSha256` 有值、`updateTime` 为 null），按 `catalog`、`jarName` 等排序；`catalog` 为顶层 jar 相对 `lib_dir` 的所在目录（位于根目录时为空串）；`updateTime` 为 UTC RFC-3339 时间字符串或 null；`cacheInvalidated` 为失效的源码/反编译缓存条数。
+
+#### 5.5.3 `lib find`
+
+```powershell
+cosmic-dev-tool lib find --class "kd.bos.entity.MainEntityType" --env prod
+cosmic-dev-tool lib find --class "MainEntityType" --env prod
+cosmic-dev-tool lib find --class "MainEntityType" --package "kd.bos.entity" --jar-name "bos-entity.jar" --env prod
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--class` | 必填；含 `.` 时按全限定类名精确查找，不含 `.` 时按简单类名查找（FQCN 或简单类名，两端 trim；空值报 `INVALID_ARGUMENT`） |
+| `--package` | 可选；包名精确过滤（两端 trim 后为空视为未提供） |
+| `--jar-name` | 可选；jar 的 `jarName` 字段精确过滤 |
+
+- 结果按 `className`、`jarName` 排序；多于 1 条时 `ambiguous: true`（不会自动挑选，需要调用方结合 `--package`/`--jar-name` 消歧）。
+- 无匹配 ⇒ `LIB_CLASS_NOT_FOUND`（exit 6，details 含过滤条件或 class，hint 提示 `lib init/sync`）。
+- 索引库不存在 ⇒ `LIB_DB_NOT_INITIALIZED`；schema 不匹配 ⇒ `LIB_DB_SCHEMA_MISMATCH`。
+
+**输出 `data`**：
+
+```json
+{
+  "matches": [
+    {
+      "className": "kd.bos.entity.MainEntityType",
+      "simpleName": "MainEntityType",
+      "packageName": "kd.bos.entity",
+      "jarId": "…",
+      "jarName": "bos-entity.jar",
+      "jarPath": "D:\\…\\lib\\bos-entity.jar",
+      "relativePath": "bos-entity.jar",
+      "jarSha256": "…",
+      "nestedDepth": 0,
+      "classEntry": "kd/bos/entity/MainEntityType.class",
+      "sourceStatus": "sources_jar_present",
+      "projectSourcePath": null
+    }
+  ],
+  "ambiguous": false
+}
+```
+
+`sourceStatus` 取值：`project`（已匹配到项目源码）、`cache`（缓存中有源码/反编译结果）、`sources_jar_present`（同 jar 或同构件存在 `-sources.jar`）、`decompile`（需反编译，且默认 java 可用）。`projectSourcePath` 在未匹配时为 `null`。
+
+#### 5.5.4 `lib source`
+
+```powershell
+cosmic-dev-tool lib source --class "kd.bos.entity.MainEntityType" --env prod
+cosmic-dev-tool lib source --class "MainEntityType" --jar-name "bos-entity.jar" --env prod
+cosmic-dev-tool lib source --class "MainEntityType" --jar-id "<jarId>" --force --env prod
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--class` | 必填；类全限定名（也接受简单名，按索引查找） |
+| `--jar-id` / `--jar-name` | 可选消歧；二者互斥（同传 `INVALID_ARGUMENT`）；`--jar-id` 不存在 ⇒ `JAR_NOT_FOUND`；`--jar-name` 优先按 `relativePath` 精确匹配，否则按 `jarName` 匹配（0 个 ⇒ `JAR_NOT_FOUND`，多个 ⇒ `JAR_AMBIGUOUS`） |
+| `--force` | 跳过缓存（仍优先使用项目源码），强制重新读取 `sources.jar` 或反编译 |
+
+**源码查找顺序**：
+
+1. **项目源码**（需能解析到工作区，且类有包名）：在工作区内依次尝试 `src/main/java/<相对类路径>.java`、`<相对类路径>.java`，再递归按路径后缀匹配（跳过 `target/build/out/node_modules/.git/db/logs` 等目录；选路径最短者，仍并列取字典序；出现多个候选时警告 `AMBIGUOUS_PROJECT_SOURCE`）；内部类的源文件名去掉 `$...` 后缀；
+2. **缓存**（未 `--force` 时）：索引库中已保存的源码/反编译结果；
+3. **sources.jar**：若目标 jar 本身是 `-sources.jar` 直接读；否则在同目录寻找同构件前缀的 `*-sources.jar`（或同名同目录的 `-sources` 对应 jar），读取对应 `.java` 条目；
+4. **反编译**：读取 class 字节，调用 Java + CFR：
+   - 默认使用内嵌 CFR（解压到临时工作目录），`config.json` 的 `cfrJar` 存在时用外部 CFR；两者都不可用 ⇒ `DECOMPILER_UNAVAILABLE`（exit 3）；
+   - 命令形态：`java -jar <cfr.jar> <classfile> --outputdir <out> --silent true`；单次超时 120 秒 ⇒ `DECOMPILE_TIMEOUT`（exit 9）；进程失败/无输出 ⇒ `DECOMPILE_FAILED`（exit 5）；
+   - 成功后源码写入缓存（下次直接命中缓存）。
+
+- jar 过滤条件下若该 jar 中没有该类 ⇒ `LIB_CLASS_NOT_FOUND`（或 `CLASS_NOT_FOUND`）；找不到任何可返回源码（项目/缓存/sources.jar/反编译都不可得）⇒ `LIB_CLASS_NOT_FOUND` / `SOURCE_NOT_FOUND` / `LIB_SOURCE_NOT_FOUND`（按失败阶段，exit 6）。
+
+**输出 `data`**：
+
+```json
+{
+  "className": "kd.bos.entity.MainEntityType",
+  "packageName": "kd.bos.entity",
+  "source": "package kd.bos.entity;\n...",
+  "sourceInfo": {
+    "sourceType": "cache",
+    "jarId": "…",
+    "jarName": "bos-entity.jar",
+    "jarSha256": "…",
+    "classEntry": "kd/bos/entity/MainEntityType.class",
+    "sourcePath": null,
+    "cached": true,
+    "totalLines": 1024,
+    "returnedLines": 1024,
+    "truncated": false
+  }
+}
+```
+
+`sourceType`：`project` | `cache` | `sources_jar` | `decompile`。`sourcePath` 仅在项目源码时给出文件路径；`cached` 表示命中缓存（项目源/sources.jar/反编译成功后的缓存状态）；当前实现始终返回完整源码（`returnedLines == totalLines`，`truncated == false`）。
+
+### 5.6 monitor 日志监控
+
+Monitor 监控平台（SmartMonitor）日志抓取与分析。基础地址由环境 `domain` 派生：去掉末尾 `/` 后，若已以 `/monitor/eye` 结尾则不再追加，否则追加 `/monitor/eye`。只需 `monitor_user`、`monitor_password`（不需要应用凭据），未配置 ⇒ `MONITOR_CONFIG_MISSING`（exit 3）。用户名/口令格式非法 ⇒ `CONFIG_INVALID_MONITOR_USER` / `CONFIG_INVALID_MONITOR_PASSWORD`（exit 2）。
+
+#### 5.6.1 登录与验证码（`monitor login`）
+
+```powershell
+cosmic-dev-tool monitor login --env prod
+cosmic-dev-tool monitor login --env prod --force-relogin
+# 首次登录若启用验证码：根据提示中的 details.loginId，把识别出的验证码填入：
+cosmic-dev-tool monitor login --env prod --captcha "1234" --login-id "<上一步 loginId>"
+# 自定义验证码图片保存路径（可选）：
+cosmic-dev-tool monitor login --env prod --captcha-image "D:\captcha\prod.jpg"
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--force-relogin`（别名 `--force`） | 忽略缓存强制重新登录 |
+| `--captcha <CODE>` | 验证码文本 |
+| `--login-id <ID>` | 配合 `--captcha`；省略时尝试复用本次 `verifyCode` 返回的 loginId |
+| `--captcha-image <FILE>` | 验证码图片保存路径（默认 `<tool_dir>/db/monitor-captcha-{env_id}.jpg`） |
+| `--no-ocr` | 兼容旧脚本保留，无实际作用（工具不内置 OCR） |
+| `--monitor-cookie <COOKIE>` / `COSMIC_MONITOR_COOKIE` | 外部 Monitor 会话 Cookie（全局选项，优先级 `--monitor-cookie` > 环境变量） |
+| `--monitor-csrf-token <TOKEN>` / `COSMIC_MONITOR_CSRF_TOKEN` | 外部 Monitor CSRF Token（全局选项，优先级 `--monitor-csrf-token` > 环境变量） |
+
+外部 Monitor 凭据（通常与浏览器 SSO 会话配套）同时提供时跳过 `verifyCode` 与账号口令登录，直接用于 `/user/info` 校验与查询；若被拒绝返回 `MONITOR_SESSION_EXPIRED`（exit 3）。`monitor` 命令复用统一 `HttpClient`（`--proxy`/`--cacert`、`NO_PROXY`）；Monitor 收到 SSO `302` 时不再报笼统的 `MONITOR_AUTH_FAILED`，而是 `MONITOR_SSO_REDIRECT`（exit 3，details 含 `redirect_url`/`idp_host`，hint 说明与苍穹会话的关系）。
+
+**登录流程**：
+
+1. 读取会话缓存文件 `db/monitor-session-{env_id}-{user哈希前12位}.json`（TTL 1800 秒，绑定环境 + baseURL + 用户名），校验是否过期；缓存默认以 DPAPI/本机密钥加密信封存储，读取到旧版明文缓存时自动迁移为密文；
+2. 需要登录时：并发文件锁（拿不到锁 ⇒ `MONITOR_LOGIN_IN_PROGRESS`，exit 3）；`GET verifyCode`；
+3. 若服务端要求验证码且未提供 `--captcha`：**保存验证码图片**到上述路径，返回 `MONITOR_CAPTCHA_REQUIRED`（exit 3），`details` 含 `loginId` 与 `captchaImage`（绝对路径）；人工/外部 OCR 识别后带 `--captcha` 与 `--login-id` 重新登录；
+4. 获取登录公钥（先 GET 期望 JSON，非 JSON 如返回 XML/页面时回退 POST 表单）；使用 `RSA-OAEP`（SHA-1）加密口令；
+5. 提交登录；要求响应 `code == 0` 且获得 `monitor-csrf-token` 与认证 cookie，否则 `MONITOR_AUTH_FAILED`；
+6. 原子替换写入会话缓存。
+
+**输出 `data`**：`{ "env": "prod", "monitorUrl": ".../monitor/eye", "username": "u", "sessionReused": true|false, "sessionCached": true|false }`。
+
+#### 5.6.2 `monitor status` / `monitor logout`
+
+```powershell
+cosmic-dev-tool monitor status --env prod
+cosmic-dev-tool monitor logout --env prod
+```
+
+- `status` 输出 `data: { env, monitorUrl, username, cached, expired, valid }`；`cached` 是否有缓存文件，`expired` 是否过期，`valid` 为向服务端校验（`/user/info`，兼容回退 `/hasToken`）是否仍有效。
+- `logout` 输出 `data: { env, monitorUrl, username, cleared: true|false }`（清除本地会话缓存；不涉及服务端登出）。
+
+#### 5.6.3 `monitor query`
+
+```powershell
+cosmic-dev-tool monitor query --env prod --trace-id "a1b2c3d4"
+cosmic-dev-tool monitor query --env prod --keyword "error" --hours 2 --size 1000 --raw 3
+cosmic-dev-tool monitor query --env prod --start-time "2026-12-27 10:00:00" --size 500
+```
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--trace-id`（别名 `--trace`） | — | 链路 ID（trim 后空视为未提供） |
+| `--keyword` | — | 关键字（trim 后空视为未提供） |
+| `--start-time "YYYY-MM-DD HH:MM:SS"` | — | 起始时间，本地时区 UTC+8；结束时间恒为"当前时刻"；格式要求 `%Y-%m-%d %H:%M:%S`，非法 ⇒ `INVALID_ARGUMENT`；给出后优先于 `--hours` |
+| `--hours <N>` | `1.0` | 未给 `--start-time` 时的回溯小时数（可为小数，如 0.5）；需有限且 `> 0`、`<= 1,000,000`；即使同时给出 `--start-time` 也会校验该值 |
+| `--size <N>` | `5000` | 服务端返回条数上限；必须 `> 0` |
+| `--raw <N>` | `0` | 在结果中附带前 N 条原始日志记录；0 表示不附带；大于结果数时取结果数 |
+| `--force-relogin` / `--captcha` / `--login-id` / `--captcha-image` / `--no-ocr` | — | 同 `monitor login`；`query` 会先调用登录流程（必要时） |
+
+**时间窗口计算**：结束时间 = 当前时间；给 `--start-time` 时起始时间 = 解析为 UTC+8 后转 UTC；否则起始时间 = 当前时间 − `--hours`。输出中的 `timeRange.start/end` 为 UTC ISO-8601（如 `2026-12-27T02:00:00.000Z`）。
+
+**服务端查询与降级**：
+
+- 优先请求 `/logQuery`，404 时回退 `/logQuery/query`；
+- 响应业务码 `50009/401/403/301` 或 HTTP 401/403/重定向：清除缓存并自动重新登录一次后重试；第二次失败 ⇒ `MONITOR_SESSION_EXPIRED`（exit 3）；
+- **关键字降级**：若使用 `--keyword` 查询仅返回 0 条记录，且时间窗口非空，则去掉关键字在同一窗口重新查询一次，再在本地对每条记录的序列化文本做大小写不敏感子串过滤；成功时 `keywordFallback: true`，`serverRecordCount` 为不带关键字的服务端条数，`recordCount` 为本地过滤后条数；若二次查询失败 ⇒ `MONITOR_KEYWORD_FALLBACK_FAILED`（exit 4，details 附带原始与降级两次错误）；
+- 原始记录以服务端为准；`records` 仅当 `rawReturned > 0` 时出现，取前 `rawReturned` 条。
+
+**输出 `data`**：
+
+```json
+{
+  "env": "prod",
+  "monitorUrl": "https://.../monitor/eye",
+  "username": "u",
+  "traceId": "a1b2c3d4",
+  "keyword": null,
+  "timeRange": { "start": "2026-12-27T02:00:00.000Z", "end": "2026-12-27T03:00:00.000Z" },
+  "sessionReused": true,
+  "sessionRelogged": false,
+  "recordCount": 12,
+  "serverRecordCount": 12,
+  "keywordFallback": false,
+  "rawReturned": 3,
+  "records": [ { "...": "原始记录（前 N 条）" } ],
+  "analysis": {
+    "total": 12,
+    "trace_id": "a1b2c3d4",
+    "errors": [ { "message": "...", "className": "...", "methodName": "...", "time": "...", "cost": 12 } ],
+    "business_errors": [ { "...": "...", "level": "..." } ],
+    "sqls": [ { "cost": 230, "datasource": "...", "sql": "...", "time": "..." } ],
+    "build_trees": [ { "total": 120, "query": 30, "zip": 10, "size": 1024 } ],
+    "context": { "formId": "...", "formName": "...", "opKey": "...", "opMethod": "...", "appId": "...", "userName": "...", "tenantId": "..." },
+    "summary": {
+      "total_cost_ms": 300, "build_tree_total_ms": 120, "slow_sql_count": 1,
+      "db_cost_ms": 230, "redis_count": 2, "redis_ms": 5, "error_count": 1,
+      "web_cost_ms": 20, "rpc_cost_ms": 10
+    }
+  }
+}
+```
+
+- `analysis` 字段为 snake_case（与统一分析器输出一致）；`sqls` 按耗时降序；`slow_sql_count` 统计单条 SQL 耗时 ≥100ms 的条数；
+- `rawReturned` = `min(--raw, 实际记录数)`；`keywordFallback` 为 true 时 `serverRecordCount` 与 `recordCount` 不同（除非全部命中）。
+
+#### 5.6.4 Monitor 常见错误
+
+| 错误码 | 退出码 | 场景 |
+| --- | --- | --- |
+| `MONITOR_CONFIG_MISSING` | 3 | 环境未配置 `monitor_user` 或 `monitor_password` |
+| `CONFIG_INVALID_MONITOR_USER` / `CONFIG_INVALID_MONITOR_PASSWORD` | 2 | 用户名空白/口令含换行等格式问题 |
+| `MONITOR_CAPTCHA_REQUIRED` | 3 | 需要验证码；details.loginId + captchaImage（已保存图片） |
+| `MONITOR_AUTH_FAILED` | 3 | 登录失败（用户名/口令/验证码错误或未获得 token/cookie） |
+| `MONITOR_SSO_REDIRECT` | 3 | Monitor 收到 SSO 重定向（302 等）；details 含 `redirect_url`/`idp_host`，hint 提示配合苍穹会话 Cookie 与 `--monitor-cookie`/`--monitor-csrf-token` |
+| `MONITOR_LOGIN_IN_PROGRESS` | 3 | 同一环境会话缓存文件锁被其他进程持有 |
+| `MONITOR_SESSION_EXPIRED` | 3 | 重新登录后仍无有效会话（可 `--force-relogin` 重试） |
+| `MONITOR_QUERY_FAILED` | 4 | 日志查询接口业务失败（details 含 endpoint/status/api 错误） |
+| `MONITOR_KEYWORD_FALLBACK_FAILED` | 4 | 关键字降级后的无关键字查询仍失败 |
+| `MONITOR_RESPONSE_INVALID` | 5 | 响应不是预期的 JSON/结构 |
+| `MONITOR_SESSION_IO_FAILED` | 5 | 会话缓存文件读写失败 |
+
+### 5.7 规划中命令（planned）
+
+以下子命令当前返回 `COMMAND_NOT_IMPLEMENTED`（exit 2，`details` 含 `command` 与所属 class，hint 说明替代方式）：
+
+- `env remove`、`env default`
+- `workspace remove`、`workspace scan`
+- `lib methods`、`lib fields`、`lib hierarchy`、`lib references`、`lib annotations`、`lib dependencies`
+
+替代方式见第 6 节与各命令 hint。
+
+### 5.8 auth 会话凭据管理
+
+`auth` 用于管理 SSO 网关/外部令牌场景下的会话凭据，凭据统一存放于 `<tool_dir>/db/auth-credentials.dat`（Windows 使用 DPAPI 加密，非 Windows 使用本机密钥派生流加密 + 0600 权限；外层为 JSON 加密信封，不保存明文 Cookie/令牌）。
+
+凭据优先级（高 → 低）：
+
+| 类型 | 来源顺序 |
+| --- | --- |
+| 会话 Cookie | `--cookie-file` > `--cookie` > `COSMIC_SESSION_COOKIE` > 凭据库（键为环境 `session_cookie_ref`，缺省 `<env_id>:session`） |
+| `app_token` | `--app-token` > `COSMIC_APP_TOKEN` > 凭据库 `app_token` > `getAppToken.do` 自动换取 |
+| `access_token` | `--access-token` > `COSMIC_ACCESS_TOKEN`（均须 `--confirm-access-token` 或 `COSMIC_CONFIRM_ACCESS_TOKEN=1`）> 凭据库缓存 > 自动换取 |
+
+外部凭据仅在需要时使用；`--no-persist` / `COSMIC_NO_PERSIST` 使本次进程不写凭据库；通过命令行或环境变量提供的外部令牌不会自动落盘。会话 Cookie 仅注入与当前环境 `domain` 同主机的请求，并按同名覆盖方式合并到已有 `Cookie` 头，不会覆盖工具自带的 `Authorization` 头；重定向到 IdP 等外部主机时不携带苍穹会话 Cookie。
+
+#### `auth status`
+
+```powershell
+cosmic-dev-tool auth status --env prod
+```
+
+输出 `data`（camelCase）不含任何明文密钥：`env`、`provider`（当前鉴权提供方：`external-token` | `session-cookie` | `app-secret`）、`sessionRequired`、`cookieConfigured`、`cookieSource`、`cookieExpiresAt`、`cookieExpired`、`cookieRemainingSeconds`（若记录了有效期）、`appTokenSource`、`accessTokenSource`、`accessTokenCached`、`accessTokenExpiresAt`、`accessTokenRemainingSeconds`、`proxy`（脱敏）、`cacert`、`credentialKey`、`credentialStorePath`、`credentialStoreError`（凭据库读取失败时）。`cookieExpiresAt`/`accessTokenExpiresAt` 为 Unix 秒；本命令只读取本地状态，不访问网络。
+
+#### `auth clear`
+
+```powershell
+cosmic-dev-tool auth clear --env prod
+```
+
+删除当前环境 `session_cookie_ref`（缺省 `<env_id>:session`）对应的凭据库条目，返回 `data: { env, removed: true|false, credentialKey }`；不影响 `config/environments.json` 中的非密钥配置。用于注销/轮换会话凭据。
+
+#### `auth import-cookie`
+
+```powershell
+# 从浏览器只读提取（Edge/Chrome）指定域名 Cookie
+cosmic-dev-tool auth import-cookie --env prod --from-browser edge
+cosmic-dev-tool auth import-cookie --env prod --from-browser chrome --domain "your-tenant.example.com"
+# 从 stdin 粘贴/管道导入（推荐，避免明文文件）
+Get-Content D:\secrets\cookie.txt | cosmic-dev-tool auth import-cookie --env prod --stdin
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--stdin` | 从标准输入读取 Cookie 头字符串（与 `--from-browser` 互斥且必须二选一） |
+| `--from-browser <edge\|chrome>` | 只读读取本机浏览器 Cookie 数据库并筛选目标域名 Cookie；数据库被占用或无法读取时会报错并提示改用 `--stdin` |
+| `--domain <HOST>` | 仅 `--from-browser` 有效，覆盖从环境 `domain` 自动提取的主机名 |
+| `--expires-at <UNIX秒>` | 显式指定 Cookie 过期时间；浏览器提取到有效期时取二者较早值 |
+
+行为与输出：导入前校验 Cookie 头合法性（非法/空 ⇒ `AUTH_INVALID_COOKIE`，已过期 ⇒ `AUTH_COOKIE_EXPIRED`，均为 exit 3）；有效期不足 24 小时会发 `AUTH_COOKIE_EXPIRING` 警告（http 警告见 4.3）。成功输出 `data: { env, imported: true, persisted: true|false, cookieCount, cookieNames, credentialKey, source: "browser:edge"|"browser:chrome"|"stdin", expiresAt, expiresSoon, skipped, credentialStorePath }`，其中 `skipped` 为浏览器提取时跳过的不适用 cookie 数；不会回显任何 Cookie 值。导入到当前环境凭据条目，保留已有 `app_token`/`access_token` 字段；`--no-persist` / `COSMIC_NO_PERSIST` 时只校验并返回摘要，不写入凭据库（`persisted: false`）。
 
 ---
 
 ## 6. 典型工作流
 
+### 6.1 全新接入
+
 ```powershell
-# 1. 准备配置（见第 3 节）
-# 2. 验证环境
-cosmic-dev-tool env test --id demo_uat
-
-# 3. 检索元数据标识（多个候选需人工/Agent 显式选择）
-cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword barcode --env demo_uat
-
-# 4. 取表单 → 解析实体标识 → 取实体（form 命令内部完成合并）
-cosmic-dev-tool metadata form --form pc_devportal_main --env demo_uat
-
-# 5. 从实体文档取 dbRoute / tableName，再执行只读 SQL
-cosmic-dev-tool metadata entity --entity <实体标识> --env demo_uat
-cosmic-dev-tool sql columns --db-route sys --table t_sec_user --env demo_uat
-cosmic-dev-tool sql query --db-route sys --sql "SELECT fid,fnumber FROM t_sec_user WHERE fid = 1;"
-
-# 6. 建立 Lib 索引（首次约 1~2 分钟/千 jar）
-cosmic-dev-tool lib init
-cosmic-dev-tool lib sync --preview
-
-# 7. 找类与取源码
-cosmic-dev-tool lib find --class IDataModel
-cosmic-dev-tool lib source --class kd.bos.entity.datamodel.IDataModel
-
-# 8. 查询 Monitor Eye 日志（首次启用验证码时按提示人工识别后重试）
-cosmic-dev-tool monitor login
-cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --hours 24
-cosmic-dev-tool monitor query --trace-id bf94dffc1e3146ce --keyword PkUtil --raw 5
+cosmic-dev-tool env init
+cosmic-dev-tool env add --id dev --name "开发环境" --domain "https://dev.example.com" `
+  --account-id "<accountId>" --tenantid "<tenantId>" --sql-api-url "/ierp/<...>" `
+  --user "<user>" --app-id "<appId>" --app-secret-stdin --set-default
+cosmic-dev-tool workspace add --id dev --path "D:\Kingdee\my-project"
+cosmic-dev-tool env test --id dev
 ```
+
+### 6.2 查表结构与只读查询
+
+```powershell
+# 1) 先看列（生成/执行方言列清单查询）
+cosmic-dev-tool sql columns --db-route "<dbRoute>" --table t_demo --dialect mysql
+
+# 2) 读接口前先 dry-run 验证 SQL 是否符合只读守卫（不发请求）
+cosmic-dev-tool sql query --db-route "<dbRoute>" --sql "SELECT fid, fname FROM t_demo;" --dry-run
+
+# 3) 实际查询，限制返回行数
+cosmic-dev-tool sql query --db-route "<dbRoute>" --sql "SELECT fid, fname FROM t_demo;" --max-rows 50
+```
+
+### 6.3 按名称查元数据
+
+```powershell
+# 1) 预置查询拿候选标识（fid/fname/fnumber/fmodeltype）
+cosmic-dev-tool sql preset --type getMetaInfoByNumberOrNameLike --keyword "<关键字>"
+
+# 2) 取表单完整统一文档（内部会解析 EntityId 并合并实体）
+cosmic-dev-tool metadata form --form "<fnumber 或 fname>" --env dev > form.json
+
+# 3) 只看结构摘要，或取原始 XML 排查
+cosmic-dev-tool metadata form --form "<fnumber>" --summary --env dev
+cosmic-dev-tool metadata form --form "<fnumber>" --format xml --env dev --output form.xml
+```
+
+### 6.4 建 Lib 索引并查类/源码
+
+```powershell
+# lib_dir 需配置在环境中（JAR 目录）
+cosmic-dev-tool lib init --env dev
+cosmic-dev-tool lib find --class "kd.bos.entity.MainEntityType" --env dev
+# 同名类多个时用 --package / --jar-name 消歧
+cosmic-dev-tool lib find --class "MainEntityType" --jar-name "bos-entity.jar" --env dev
+cosmic-dev-tool lib source --class "MainEntityType" --jar-name "bos-entity.jar" --env dev
+# 更新 JAR 后增量同步
+cosmic-dev-tool lib sync --env dev
+```
+
+### 6.5 Monitor 定位慢请求与错误
+
+```powershell
+cosmic-dev-tool monitor login --env dev
+# 首次需要验证码时：从错误 details 取 loginId，识别保存的验证码图片后：
+cosmic-dev-tool monitor login --env dev --captcha "<code>" --login-id "<loginId>"
+
+cosmic-dev-tool monitor query --env dev --trace-id "<traceId>" > log.json
+cosmic-dev-tool monitor query --env dev --keyword "<业务关键字>" --hours 2 --size 2000 --raw 2
+```
+
+`analysis.summary` 可直接看出 `total_cost_ms`、`db_cost_ms`、`slow_sql_count`、`error_count`、`web_cost_ms`、`rpc_cost_ms`；`analysis.sqls` 按耗时降序定位慢 SQL；`analysis.errors` / `business_errors` 定位异常堆栈入口。
+
+### 6.6 在脚本/AI 工具中使用
+
+- 直接 `JSON.parse` stdout；根据退出码分支（0 成功 / 8 部分成功带警告 / 其他失败）；
+- `--output file.json` 保存完整信封，`--output-summary` 时 stdout 仅返回文件摘要，适合长输出落地后再读取；
+- 需要原始 XML 时使用 `metadata ... --format xml`；
+- 出错时读 `error.code` 与 `error.hint`；`sql` 子命令可直接用 `--retry`，其它命令可依据 `error.details.retryable` 自行决定是否重试。
+
+### 6.7 SSO 网关环境接入与排障
+
+当苍穹环境接入 NUC SSO 网关（`getAppToken.do` 或业务接口被 302 到 `nuc-*.example.com` 等非环境域身份提供方）时，**不需要也不应启动本地 MITM 代理或安装临时根证书**，按以下步骤使用原生能力：
+
+1. **登记环境**：`env add` 会在线验证，首次保存前请在本次命令同时携带会话凭据（`--cookie-file <FILE>` 或已导出的 `--app-token`），并声明 `--session-required`。SSO 环境只配置外部 `app_token` / `access_token` 时可省略 `user/appId/appSecret`，但 `accountId` 仍必需。
+2. **提供会话 Cookie**（三选一，优先级从高到低）：`--cookie-file` / `--cookie` > `COSMIC_SESSION_COOKIE` > 加密凭据库。推荐登录浏览器后执行 `auth import-cookie --env <id> --from-browser edge|chrome` 或 `... --stdin` 写入凭据库；工具只注入与当前环境 `domain` 同主机的请求，并合并已有 `Cookie` 头（同名覆盖），保留 `Authorization` 头以同时满足 AI-Tool 第三方 ACL 的双层校验。
+3. **或提供外部第三方应用令牌**：`--app-token` / `COSMIC_APP_TOKEN` 跳过 `getAppToken.do`，直接换取/使用 `accessToken`；与浏览器会话 Cookie 联用时由统一鉴权管道合并注入。
+4. **验证与排障**：`env doctor --env <id>` 依次检查配置、代理/域名解析、TCP、TLS 证书链、网关声明、鉴权提供方与 metadata 端点；`env test --id <id> --verbose` 展示鉴权 trace（提供方、是否携带会话 Cookie、重定向到 IdP 的主机，值均脱敏）。
+5. **识别错误**：
+   - 未提供会话凭据且网关 302 到非环境域 → `AUTH_SSO_REDIRECT`（exit 3），details 含 `stage`（`getAppToken`/`metadata`/`sql`/`monitor`）、`idp_host`、`redirect_url` 与修复 hint；工具禁用自动重定向，不会跟随到 IdP，也不会把苍穹会话 Cookie 发往 IdP；
+   - 凭据库 Cookie 过期或 `session_required` 环境缺少有效会话 → `AUTH_SESSION_EXPIRED`（exit 3），按 hint 重新登录浏览器并重新导入；`auth status` 可查看本地有效期与剩余秒数；
+   - 外部 `app_token`/`access_token` 过期 → `AUTH_TOKEN_EXPIRED`（exit 3），重新签发即可（不会降级为 SSO 错误）；
+   - 401/403 或 SSO 重定向时工具最多重试 1 次，避免认证循环；跨域 SSO 重定向不跟随、直接上报。
+6. **企业代理与自定义 CA**：`--proxy <url>` / `COSMIC_PROXY` / `config.json` 的 `proxy` 走企业代理并遵循 `NO_PROXY`；`--cacert <pem>` / `COSMIC_CACERT` / `config.json` 的 `cacert` 追加自定义根证书（如企业网关 CA），TLS 校验保持开启；`env show` 展示脱敏后的代理与 CA 配置。
+7. **Monitor 同源 SSO**：`monitor` 收到 SSO 302 返回 `MONITOR_SSO_REDIRECT`（exit 3）；配合 `--monitor-cookie` / `COSMIC_MONITOR_COOKIE` 与 `--monitor-csrf-token` / `COSMIC_MONITOR_CSRF_TOKEN` 复用浏览器会话，缓存与 `--force-relogin` 兼容。
+
+> 凭据安全：明文 Cookie 不会写入 `config/*.json`、`logs/cosmic.log`、`--output` JSON 或异常堆栈；凭据库与 Monitor 会话缓存均为加密信封（Windows DPAPI）；`--verbose` 日志只记录脱敏摘要；`--no-persist` 可让本次进程不写凭据库；`auth clear --env <id>` 清除凭据库条目。
 
 ---
 
-## 7. 安全说明
+## 7. 错误码速查
 
-- 配置文件允许明文保存凭据（本地使用要求），但日志、stderr、错误信封中
-  **永不**出现 token / Cookie / appSecret / monitor_password / Monitor Eye CSRF token /
-  RSA 密文 / 验证码图片内容（日志写入前统一脱敏为 `***`）。
-- `env list`/`env show` 默认隐藏 `appSecret` 与 `monitor_password`；仅 `env show --show-secrets` 显式回显。
-  例外：`MONITOR_CAPTCHA_REQUIRED` 可恢复错误信封会保留完成两步验证码登录所需的
-  `loginId` 与验证码图片路径。
-- Monitor Eye 凭据与会话独立于苍穹应用凭据和 token；会话缓存仅存放在本地 `db/`（已被忽略），
-  不写入日志或 stdout。
-- 新增环境优先通过 `--app-secret-stdin` / `COSMIC_APP_SECRET` 与
-  `--monitor-password-stdin` / `COSMIC_MONITOR_PASSWORD` 提供密钥。
-- token 仅保存在内存；刷新在 HTTP 301/302/307/308/401 时自动进行一次。
-- Monitor Eye 查询自动重登同一命令最多进行一次，避免认证失败循环。
-- SQL 工具仅允许只读语句；服务端仍建议使用只读数据库账号。
-- SQL 文本仅在 `--verbose` 时写入日志，且截断至 2KB。
-- 不提供跳过 TLS 校验的选项；证书失败不会静默降级。
+- 完整清单见第 4.2 节退出码表及各命令小节；
+- 常见场景定位：
 
----
-
-## 8. 常见问题
-
-| 现象 | 原因与处理 |
-|---|---|
-| exit 3，`CONFIG_NOT_FOUND` | 缺少 `config/config.json`；先 `cosmic-dev-tool env init` 或复制示例并填写 |
-| exit 3，`ENV_NOT_FOUND` | 环境 id 不存在；`cosmic-dev-tool env list` 查看，或用 `--env` 指定 |
-| exit 3，`ENV_NOT_SELECTED` | 未显式指定环境且无默认/唯一环境；用 `--env` 或 `--workspace` |
-| `CONFIG_INVALID_DOMAIN` | domain 必须包含 `/ierp` |
-| `SQL_API_URL_MISSING` | 环境未配置 `sql_api_url`；`env add` 或手动补充 |
-| exit 7，`SQL_REJECTED` | 非只读语句/多语句/`?`/INTO/FOR UPDATE/`SELECT *` 等；`details.reason` 给出原因（`SELECT_STAR` 时改用 `sql columns` 取列名） |
-| exit 7，`SQL_REJECTED` 且 `origin=server` | 服务端 KSQL 限制器拒绝（如 `ksql disable select *`）；显式列出列名，可用 `sql columns` 查询 |
-| exit 7，`SQL_PLACEHOLDER_NOT_SUPPORTED` | SQL 含 `?` 占位符；改为内联字面量 |
-| exit 4，`SQL_API_UNAVAILABLE` | 服务端瞬时不可用（Dubbo 路由/超时等）；只读查询默认自动重试一次，可用 `--retry` 调整 |
-| exit 4，`SQL_EXECUTION_FAILED` | 表/列不存在或语法错误；`details.reason` 为 `OBJECT_NOT_FOUND`/`COLUMN_NOT_FOUND`/`SYNTAX_ERROR`，可用 `sql columns` 核对列名 |
-| exit 4，`SQL_PERMISSION_DENIED` | 数据库权限不足；检查数据库账号权限 |
-| exit 4，`SQL_API_ERROR` 且 `errorClass=ROUTE_UNAVAILABLE` | dbRoute 未配置数据源；核对实体文档中的 `storage.dbRoute` |
-| `LIB_DB_EXISTS` | 索引已存在；增量用 `lib sync`，重建用 `lib init --force`（会清空源码缓存） |
-| `LIB_DB_NOT_INITIALIZED` | 先执行 `cosmic-dev-tool lib init` |
-| `LIB_DIR_MISSING` | 环境未配置 `lib_dir` 或路径不存在 |
-| exit 8，`PARTIAL_SUCCESS` | 部分 jar 损坏被跳过；检查 stderr 中 `JAR_CORRUPT` 等告警 |
-| `DECOMPILER_UNAVAILABLE` | `javaPath` 不可执行；或显式配置的 `cfrJar` 不存在（移除该配置以使用内置 CFR） |
-| `DECOMPILE_TIMEOUT` | CFR 超过 120s；检查 Java/大 jar，或改为提供 sources.jar |
-| `LIB_CLASS_NOT_FOUND` | 先 `lib init/sync`；确认 FQCN（内部类保留 `$`）或过滤条件 |
-| `LIB_CLASS_AMBIGUOUS` | 简单类名命中多个源码来源；用 `--jar-id`/`--jar-name` 限定 |
-| `JAR_NOT_FOUND` | `--jar-id` 不在索引中；先 `lib sync` 或检查 id |
-| `WORKSPACE_NOT_FOUND` | 工作区未注册或路径不存在；`cosmic-dev-tool workspace add` 注册 |
-| `METADATA_NOT_FOUND` | 表单元数据缺少根 `EntityId`；检查表单实体绑定或改用 `--format xml` |
-| `LOCAL_FILE_READ_FAILED` | `--file` 路径不存在或不可读（exit 5） |
-| `UNSUPPORTED_METADATA_ROOT` / `CONFIG_INVALID` | 本地文件不是 FormMetadata/EntityMetadata/DeployMetadata；检查 `rootTag` |
-| `COMMAND_NOT_IMPLEMENTED` | 调用了保留的规划命令；当前版本未实现（exit 2） |
-| exit 3，`MONITOR_CONFIG_MISSING` | 环境缺少 `monitor_user` 或 `monitor_password`；补齐环境配置 |
-| exit 3，`MONITOR_CAPTCHA_REQUIRED` | 服务端启用验证码；查看 `details.captchaImage` 图片，带 `--captcha <文本> --login-id <details.loginId>` 重跑 |
-| exit 3，`MONITOR_AUTH_FAILED` | Monitor Eye 用户名/密码错误、缺失 CSRF/Cookie 或被限制；查看 `details.reason` |
-| exit 3，`MONITOR_SESSION_EXPIRED` | 自动重登后仍鉴权失败；检查账号状态或使用 `--force-relogin` |
-| exit 4，`MONITOR_QUERY_FAILED` | Monitor Eye 查询接口失败；查看 `details.httpStatus`/`details.apiCode`/`details.apiMessage` |
-| exit 4，`MONITOR_KEYWORD_FALLBACK_FAILED` | 关键字无命中后去关键字重查失败；去掉 `--keyword` 或缩小时间范围重试 |
-| exit 5，`MONITOR_RESPONSE_INVALID` | Monitor Eye 返回非 JSON 或数据结构异常；确认 `domain` 指向正确且未被网关拦截 |
+| 现象 | 可能原因与处理 |
+| --- | --- |
+| `ENV_NOT_FOUND` / `ENV_NOT_SELECTED` | 检查 `--env`、`COSMIC_ENV`、`defaultEnv`；`env list` 看可用环境；`ENV_NOT_SELECTED` 时 details 列出候选 |
+| `ENV_EMPTY` | `environments.json` 为空数组，先 `env add` 或编辑文件 |
+| `WORKSPACE_NOT_BOUND` / `WORKSPACE_AMBIGUOUS` / `WORKSPACE_NOT_FOUND` | 路径是否已 `workspace add`；多个环境绑定同一路径时需用 `--env` 明确指定；路径需为存在的目录 |
+| `CONFIG_NOT_FOUND` | `--config`/`COSMIC_CONFIG` 指向的文件不存在；或需要全局配置的命令在 `config.json` 缺失时运行——先 `env init` 或在 `config.json` 补全局凭据 |
+| `CONFIG_INVALID_JSON` / `CONFIG_INVALID_*` | 检查 JSON 合法性、字段范围（见 3.1/3.2）与字符集校验 |
+| `AUTH_APP_TOKEN_FAILED` / `AUTH_LOGIN_FAILED` | 核对 `user/appId/appSecret`、`domain`（path 必须含 `/ierp`）、账号是否有应用授权；用 `env test` 复现 |
+| `AUTH_SSO_REDIRECT` / `MONITOR_SSO_REDIRECT` | 网关 302 到 IdP：看 `error.details` 的 `stage`/`idp_host`/`redirect_url`；按 6.7 通过 `auth import-cookie` 或 `--cookie`/`--cookie-file`/`COSMIC_SESSION_COOKIE` 提供苍穹会话 Cookie（Monitor 同步提供 `--monitor-cookie`/`--monitor-csrf-token`）；或配置外部 `--app-token`/`COSMIC_APP_TOKEN`；无需本地代理 |
+| `AUTH_SESSION_EXPIRED` / `AUTH_COOKIE_EXPIRED` / `AUTH_INVALID_COOKIE` | 会话失效或 Cookie 已过期/格式非法；`auth status` 查看有效期并重新登录浏览器后 `auth import-cookie`；`session_required` 环境缺少会话也会报 `AUTH_SESSION_EXPIRED` |
+| `AUTH_TOKEN_EXPIRED` | 外部 `app_token`/`access_token` 过期；重新签发后通过 `--app-token`/`COSMIC_APP_TOKEN` 提供，或改用会话 Cookie+应用凭据模式；不会降级为 SSO 错误 |
+| `AUTH_UNAUTHORIZED` / `AUTH_FORBIDDEN` | 登录态失效或权限不足；重试登录一次仍失败时检查账号权限/租户 |
+| `CONFIG_INVALID_PROXY` / `CONFIG_INVALID_CACERT` | 代理需为 `http(s)://` URL 且含主机；`--cacert` 需为可读 PEM 证书文件；也可用 `COSMIC_PROXY`/`COSMIC_CACERT` 或 `config.json` 的 `proxy`/`cacert` |
+| `SQL_API_URL_MISSING` | 环境未配置 `sql_api_url`；编辑 `environments.json` 或 `env add --sql-api-url` |
+| `SQL_INPUT_CONFLICT` / `SQL_INPUT_REQUIRED` | `--sql` 与 `--file` 二选一，且必须提供一个 |
+| `SQL_REJECTED` | 看 `details.reason/keyword/position`；改为只读、明确列清单；末尾只保留一个分号，去掉 `?` 占位符 |
+| `SQL_ROWS_TRUNCATED`（警告） | 返回已按 `--max-rows` 截断；用 `totalRowCount` 判断是否还有更多数据 |
+| `LIB_DB_NOT_INITIALIZED` / `LIB_DB_EXISTS` / `LIB_DB_SCHEMA_MISMATCH` | 分别执行 `lib init` / 加 `--force` 重建 / 重新 `lib init --force`（schema 版本不匹配） |
+| `LIB_CLASS_NOT_FOUND` / `LIB_CLASS_AMBIGUOUS` | 先 `lib sync`；用 `--package`、`--jar-name` 消歧；`lib find` 看 `matches` |
+| `LIB_SOURCE_NOT_FOUND` / `SOURCE_NOT_FOUND` / `JAR_NOT_FOUND` | 换 `sources.jar`、配置 `javaPath`/`cfrJar` 或去掉 `--jar-id/--jar-name` 后重试 |
+| `DECOMPILE_TIMEOUT` / `DECOMPILE_FAILED` / `DECOMPILER_UNAVAILABLE` | 检查 Java 是否可用与版本、外部 `cfrJar` 路径；反编译超时固定 120 秒无法调整，可改用已存在的 `sources.jar` 或项目源码 |
+| `MONITOR_CAPTCHA_REQUIRED` | 打开 details.captchaImage 识别验证码，带 `--captcha` + `--login-id` 再登录 |
+| `MONITOR_SESSION_EXPIRED` | 加 `--force-relogin` 重新登录；仍失败检查 `monitor_user/monitor_password` 与账号是否可访问 Monitor |
+| `HTTP_TIMEOUT` / `HTTP_NETWORK_ERROR` / `HTTP_SERVER_ERROR` / `HTTP_RATE_LIMITED` | 检查网络与站点可达性；`sql` 子命令可用 `--retry` 对瞬时错误重试；`details.retryable` 标明是否可重试 |
+| `METADATA_NOT_FOUND` | 表单 XML 无 `EntityId` 或实体标识解析失败；用 `--format xml` 查看原始响应或确认 `form` 标识 |
+| `OUTPUT_WRITE_FAILED` | `--output` 路径无权限或磁盘问题；错误信封仍会打印到 stdout |
+| `PARTIAL_SUCCESS`（退出码 8） | `lib init/sync` 有跳过 jar；看 stderr 的 `warning` 事件 `details.skippedJars`（或日志）定位损坏 jar，必要时清理后重跑 |
+| 中文/乱码/截断 | 终端编码应为 UTF-8；日志与部分 details 字段可能按字节截断（如 SQL 日志 2048 字节） |
 
 ---
 
-## 9. 开发者：构建与测试
+## 8. 安全说明
 
-要求 Rust 1.100.0（edition 2024）与 C 工具链（`rusqlite` bundled 需编译 SQLite）。
-Windows 可用 VS Build Tools（MSVC），或便携 MinGW-w64：解压后仅把其 `bin`
-加入当前 shell 的 `PATH` 再构建：
+- **凭据保护**：`appSecret`、`appToken`/`accessToken`、Monitor 口令与会话 cookie 只在内存与必要的本地缓存中使用；stdout 信封与日志中对敏感字段（`appSecret`、`password`、`monitor_password`、`Authorization`、`Cookie`、各类 token 等）统一脱敏为 `***`；`env list` 不返回密钥，`env show` 默认隐藏、仅显式 `--show-secrets` 时显示。
+- **会话凭据加密存储**：凭据库位于 `<tool_dir>/db/auth-credentials.dat`（Windows DPAPI 加密信封，非 Windows 本机密钥派生流加密 + 0600），保存的是加密后的 Cookie/app_token/access_token；`config/*.json` 仅保存可选引用键 `session_cookie_ref`，不保存明文值。`auth status`/`env doctor`/`env test --verbose` 仅输出脱敏摘要。
+- **凭据传递**：优先 `--app-secret-stdin` / `--monitor-password-stdin` 或环境变量；避免把密钥直接写在命令行参数里（会进入 shell 历史/进程列表）。`-stdin` 参数会从标准输入读取到 EOF 后去除首尾空白，适合管道/重定向（如 `Get-Content secret.txt | cosmic-dev-tool env add ... --app-secret-stdin`）。
+- **本地会话与缓存**：
+  - Monitor 会话缓存位于 `<tool_dir>/db/monitor-session-{env}-{user哈希}.json`，TTL 1800 秒，绑定环境、baseURL、用户名，多环境/多用户彼此隔离；缓存以 DPAPI/本机密钥加密信封存储（旧版明文缓存读取时自动迁移为密文），可用 `monitor logout` 清除。
+  - Lib 索引与源码缓存位于 `<tool_dir>/db/{env_id}-lib.db`；`lib init --force` 会清空重来。
+  - 所有本地文件存放于 `tool_dir` 下，不在项目目录产生临时文件；CFR 反编译临时文件在系统临时目录中由工具自行清理（失败时保留供排查，路径见错误 details/日志）。
+- **网络**：仅访问环境 `domain`（及派生出的 SQL API、Monitor、元数据地址）与显式配置的代理；统一 HTTP 客户端禁用自动重定向，遇到指向非环境域的重定向不上报为登录失败而是返回 `AUTH_SSO_REDIRECT`，不会跟随到 IdP，也不会把苍穹会话 Cookie 发往 IdP。默认保持 TLS 证书校验；内网企业 CA 可通过 `--cacert`/`COSMIC_CACERT`/`config.json` 的 `cacert` 追加 PEM 根证书；`--proxy`/`COSMIC_PROXY`/`proxy` 支持企业代理并遵循 `NO_PROXY`。`http` 非回环站点会有 `INSECURE_HTTP` 警告，生产环境请使用 `https`。**无需本地 MITM 代理或临时根证书**。
+- **SQL 只读**：本地守卫生效于 `sql query`、`sql columns` 生成的 SQL；仍需在数据库侧使用只读数据源账号，防止通过函数/注释绕过造成写入或延时。
+- **超时与重试**：默认 HTTP 超时 60 秒（可配置 1..600），可通过 `COSMIC_HTTP_TIMEOUT` 或 `httpTimeoutSeconds` 调整；`--retry` 仅适用于 `sql query/columns/preset`，只对标记为可重试的瞬时错误生效，且重试次数上限为 5；反编译超时 120 秒。
+- **原始日志**：`monitor query --raw N` 会带回原始日志记录（可能包含请求参数、SQL 文本、业务数据），请按所在组织的数据安全要求处理输出文件。
 
-```powershell
-$env:PATH = "C:\path\to\mingw64\bin;$env:PATH"
-cargo build --release
-```
+## 9. 扩展阅读
 
-质量门禁（提交前）：
+| 文档 | 内容 |
+| --- | --- |
+| [开发设计文档](design/开发设计文档.md) | 总体架构、模块划分、关键流程与设计决策 |
+| [命令设计](design/cosmic-dev-tool%20命令设计.md) | 各命令的参数、输出与错误码详细设计 |
+| [元数据统一 JSON 结构设计](design/元数据统一JSON结构设计.md) | 统一 JSON 文档的完整 schema 与字段语义 |
+| [统一元数据样例](design/samples/unified-metadata-sample.json) | 一份完整的统一 JSON 示例 |
 
-```powershell
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+---
 
-工程结构：`crates/cosmic-common`（配置/错误/鉴权/日志/进度）、
-`cosmic-sql`（只读守卫/API）、`cosmic-metadata`（在线获取/统一 JSON 转换）、
-`cosmic-monitor`（Monitor Eye 登录/会话/RSA/查询/日志分析）、
-`cosmic-lib`（扫描/SQLite/源码/CFR）、`cosmic-cli`（命令路由与信封）。
-Monitor Eye 集成测试使用本地 Mock HTTP 服务，不访问真实环境。
+*如文档描述与程序实际行为冲突，以 `--help` 及实际输出为准。*

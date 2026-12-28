@@ -46,6 +46,10 @@ pub struct GlobalConfig {
     /// 嵌套 jar 最大深度。
     #[serde(rename = "maxNestedJarDepth")]
     pub max_nested_jar_depth: Option<i64>,
+    /// 全局 HTTP 代理地址（`--proxy` / `COSMIC_PROXY` 优先）。
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书文件（PEM）。
+    pub cacert: Option<String>,
 }
 
 impl GlobalConfig {
@@ -112,6 +116,10 @@ pub struct EnvironmentConfig {
     /// Monitor Eye 登录密码。
     #[serde(rename = "monitor_password")]
     pub monitor_password: Option<String>,
+    /// 会话 Cookie 凭据库引用键；缺省为 `<env_id>:session`。
+    pub session_cookie_ref: Option<String>,
+    /// 是否要求浏览器会话 Cookie（用于 SSO 网关环境诊断）。
+    pub session_required: Option<bool>,
 }
 
 impl EnvironmentConfig {
@@ -155,6 +163,10 @@ impl EnvironmentConfig {
         insert_opt(&mut map, "lib_dir", &self.lib_dir);
         insert_opt(&mut map, "monitor_user", &self.monitor_user);
         insert_opt(&mut map, "monitor_password", &self.monitor_password);
+        insert_opt(&mut map, "session_cookie_ref", &self.session_cookie_ref);
+        if let Some(required) = self.session_required {
+            map.insert("session_required".to_string(), Value::Bool(required));
+        }
         Value::Object(map)
     }
 
@@ -255,6 +267,14 @@ pub struct EffectiveEnvironment {
     pub monitor_user: Option<String>,
     /// Monitor Eye 登录密码。
     pub monitor_password: Option<String>,
+    /// 显式 HTTP 代理地址。
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书绝对路径。
+    pub cacert: Option<PathBuf>,
+    /// 会话 Cookie 凭据库引用键。
+    pub session_cookie_ref: Option<String>,
+    /// 是否要求会话 Cookie。
+    pub session_required: bool,
 }
 
 /// Monitor Eye 所需的最小环境配置。
@@ -274,6 +294,10 @@ pub struct MonitorEnvironment {
     pub monitor_password: Option<String>,
     /// HTTP 超时（秒）。
     pub http_timeout_seconds: u64,
+    /// 显式 HTTP 代理地址。
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书绝对路径。
+    pub cacert: Option<PathBuf>,
 }
 
 impl MonitorEnvironment {
@@ -392,8 +416,8 @@ fn load_registry(path: &Path) -> Result<Vec<WorkspaceBinding>, CosmicError> {
 
 /// 校验全局配置。
 ///
-/// `user`/`appId`/`appSecret` 允许为空：环境级配置可以覆盖，
-/// 最终由 [`effective_environment`] 在继承后校验是否缺失。
+/// `user`/`appId`/`appSecret` 允许为空：环境级配置可以覆盖。
+/// 继承后允许为空，由鉴权会话按实际鉴权方式（外部 token / 凭据库）决定是否需要应用凭据。
 pub fn validate_global(global: &GlobalConfig) -> Result<(), CosmicError> {
     if let Some(ttl) = global.token_expire_seconds
         && !(1..=86400).contains(&ttl)
@@ -554,6 +578,19 @@ pub fn validate_environment(
         )
         .with_details(json!({ "env": environment.id, "field": "monitor_password" })));
     }
+    if let Some(reference) = EnvironmentConfig::field(&environment.session_cookie_ref)
+        && (reference.len() > 128
+            || reference.contains(['\r', '\n'])
+            || !reference
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')))
+    {
+        return Err(CosmicError::new(
+            "CONFIG_INVALID_COOKIE_REF",
+            format!("环境 {} 的 session_cookie_ref 非法", environment.id),
+        )
+        .with_details(json!({ "env": environment.id, "field": "session_cookie_ref" })));
+    }
     Ok(())
 }
 
@@ -708,14 +745,9 @@ pub fn effective_environment(
         CosmicError::new("ENV_NOT_FOUND", format!("环境不存在：{env_id}"))
             .with_details(json!({ "environments": environment_summaries(&bundle.environments) }))
     })?;
-    let user = inherit(&environment.user, &bundle.global.user, "user", env_id)?;
-    let app_id = inherit(&environment.app_id, &bundle.global.app_id, "appId", env_id)?;
-    let app_secret = inherit(
-        &environment.app_secret,
-        &bundle.global.app_secret,
-        "appSecret",
-        env_id,
-    )?;
+    let user = optional_inherit(&environment.user, &bundle.global.user);
+    let app_id = optional_inherit(&environment.app_id, &bundle.global.app_id);
+    let app_secret = optional_inherit(&environment.app_secret, &bundle.global.app_secret);
     let threads = resolve_threads(&bundle.global)?;
     let http_timeout_seconds = resolve_timeout(&bundle.global)?;
     let cfr_jar = bundle
@@ -741,6 +773,23 @@ pub fn effective_environment(
         max_nested_jar_depth: bundle.global.max_nested_jar_depth(),
         monitor_user: environment.monitor_user_str().map(str::to_string),
         monitor_password: environment.monitor_password_str().map(str::to_string),
+        proxy: bundle
+            .global
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        cacert: bundle
+            .global
+            .cacert
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| paths::resolve_against(tool_dir, Path::new(value))),
+        session_cookie_ref: EnvironmentConfig::field(&environment.session_cookie_ref)
+            .map(str::to_string),
+        session_required: environment.session_required.unwrap_or(false),
     })
 }
 
@@ -748,6 +797,7 @@ pub fn effective_environment(
 pub fn effective_monitor_environment(
     bundle: &ConfigBundle,
     env_id: &str,
+    tool_dir: &Path,
 ) -> Result<MonitorEnvironment, CosmicError> {
     let environment = bundle.environment(env_id).ok_or_else(|| {
         CosmicError::new("ENV_NOT_FOUND", format!("环境不存在：{env_id}"))
@@ -761,30 +811,33 @@ pub fn effective_monitor_environment(
             .map(|user| user.trim().to_string()),
         monitor_password: environment.monitor_password_str().map(str::to_string),
         http_timeout_seconds: resolve_timeout(&bundle.global)?,
+        proxy: bundle
+            .global
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        cacert: bundle
+            .global
+            .cacert
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| paths::resolve_against(tool_dir, Path::new(value))),
     })
 }
 
-fn inherit(
-    environment_value: &Option<String>,
-    global_value: &Option<String>,
-    field: &str,
-    env_id: &str,
-) -> Result<String, CosmicError> {
+/// 继承可选字段：环境级非空值优先，其次全局非空值，缺失时返回空串。
+fn optional_inherit(environment_value: &Option<String>, global_value: &Option<String>) -> String {
     EnvironmentConfig::field(environment_value)
         .or_else(|| {
             global_value
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
         })
-        .map(str::to_string)
-        .ok_or_else(|| {
-            CosmicError::new(
-                "CONFIG_MISSING_FIELD",
-                format!("环境 {env_id} 与其全局配置都缺少字段：{field}"),
-            )
-            .with_details(json!({ "env": env_id, "field": field }))
-            .with_hint("在 config.json 或 env add 参数中提供该字段。")
-        })
+        .unwrap_or("")
+        .to_string()
 }
 
 fn resolve_threads(global: &GlobalConfig) -> Result<usize, CosmicError> {
@@ -1080,6 +1133,27 @@ mod tests {
         assert_eq!(effective.domain, "https://example.com/ierp");
         assert_eq!(effective.token_expire_seconds, 7200);
         assert_eq!(effective.http_timeout_seconds, 60);
+    }
+
+    #[test]
+    fn effective_environment_allows_missing_app_credentials() {
+        let bundle = ConfigBundle {
+            global: GlobalConfig::default(),
+            environments: vec![sample_env()],
+            registry: Vec::new(),
+            files: ConfigFiles {
+                config: PathBuf::from("C:/tool/config/config.json"),
+                environments: PathBuf::from("C:/tool/config/environments.json"),
+                registry: PathBuf::from("C:/tool/config/workspaces-registry.json"),
+                dir: PathBuf::from("C:/tool/config"),
+            },
+            warnings: Vec::new(),
+        };
+        let effective =
+            effective_environment(&bundle, "demo_uat", Path::new("C:/tool")).expect("effective");
+        assert_eq!(effective.user, "");
+        assert_eq!(effective.app_id, "");
+        assert_eq!(effective.app_secret, "");
     }
 
     #[test]

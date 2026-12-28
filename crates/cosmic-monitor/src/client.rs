@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use cosmic_common::error::CosmicError;
-use cosmic_common::http::{HttpClient, HttpResponse};
+use cosmic_common::http::{HttpClient, HttpOptions, HttpResponse};
 use cosmic_common::paths;
 use cosmic_common::utils::{self, is_valid_env_id};
 use regex::Regex;
@@ -112,6 +112,7 @@ pub struct MonitorClient {
     password: String,
     tool_dir: PathBuf,
     http: HttpClient,
+    external_session: Option<MonitorSession>,
 }
 
 impl MonitorClient {
@@ -124,31 +125,63 @@ impl MonitorClient {
         tool_dir: PathBuf,
         timeout_seconds: u64,
     ) -> Result<Self, CosmicError> {
+        let http_options = HttpOptions::resolve(None, None)?;
+        Self::with_options(
+            base_url,
+            env_id,
+            username,
+            password,
+            tool_dir,
+            timeout_seconds,
+            &http_options,
+            None,
+            None,
+        )
+    }
+
+    /// 创建客户端，支持代理/CA 与外部 Monitor 会话（SSO 网关场景）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_options(
+        base_url: &str,
+        env_id: &str,
+        username: &str,
+        password: &str,
+        tool_dir: PathBuf,
+        timeout_seconds: u64,
+        http_options: &HttpOptions,
+        external_cookie: Option<&str>,
+        external_csrf_token: Option<&str>,
+    ) -> Result<Self, CosmicError> {
         if !is_valid_env_id(env_id) {
             return Err(CosmicError::new(
                 "INVALID_ARGUMENT",
                 format!("环境 id 非法：{env_id}"),
             ));
         }
-        if username.trim().is_empty() {
-            return Err(CosmicError::new(
-                "MONITOR_CONFIG_MISSING",
-                format!("环境 {env_id} 缺少 Monitor Eye 用户名（monitor_user）"),
-            )
-            .with_details(json!({ "env": env_id, "field": "monitor_user" }))
-            .with_hint(
-                "在 environments.json 中配置 monitor_user，或使用 env add --monitor-user。",
-            ));
-        }
-        if password.is_empty() {
-            return Err(CosmicError::new(
-                "MONITOR_CONFIG_MISSING",
-                format!("环境 {env_id} 缺少 Monitor Eye 密码（monitor_password）"),
-            )
-            .with_details(json!({ "env": env_id, "field": "monitor_password" }))
-            .with_hint(
-                "在 environments.json 中配置 monitor_password，或使用 env add --monitor-password/--monitor-password-stdin。",
-            ));
+        let external_cookie = external_cookie
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if external_cookie.is_none() {
+            if username.trim().is_empty() {
+                return Err(CosmicError::new(
+                    "MONITOR_CONFIG_MISSING",
+                    format!("环境 {env_id} 缺少 Monitor Eye 用户名（monitor_user）"),
+                )
+                .with_details(json!({ "env": env_id, "field": "monitor_user" }))
+                .with_hint(
+                    "在 environments.json 中配置 monitor_user，或使用 env add --monitor-user。",
+                ));
+            }
+            if password.is_empty() {
+                return Err(CosmicError::new(
+                    "MONITOR_CONFIG_MISSING",
+                    format!("环境 {env_id} 缺少 Monitor Eye 密码（monitor_password）"),
+                )
+                .with_details(json!({ "env": env_id, "field": "monitor_password" }))
+                .with_hint(
+                    "在 environments.json 中配置 monitor_password，或使用 env add --monitor-password/--monitor-password-stdin。",
+                ));
+            }
         }
         let base_url = base_url.trim_end_matches('/');
         let parsed = cosmic_common::http::build_url(base_url, "", &[])?;
@@ -163,14 +196,44 @@ impl MonitorClient {
             )
             .with_details(json!({ "env": env_id, "monitorUrl": base_url })));
         }
-        let http = HttpClient::new(timeout_seconds)?;
+        let http = HttpClient::with_options(timeout_seconds, http_options)?;
+        let effective_username = if username.trim().is_empty() {
+            if external_cookie.is_some() {
+                "sso".to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            username.trim().to_string()
+        };
+        let external_session = match external_cookie {
+            Some(cookie) => {
+                let cookies = cosmic_common::cookie::parse_cookie_header(cookie)?;
+                if cookies.is_empty() {
+                    return Err(CosmicError::new(
+                        "AUTH_COOKIE_INVALID",
+                        "Monitor Eye Cookie 为空或格式非法",
+                    ));
+                }
+                Some(MonitorSession {
+                    env_id: env_id.to_string(),
+                    base_url: base_url.to_string(),
+                    username: effective_username.clone(),
+                    cookies,
+                    csrf_token: external_csrf_token.map(str::trim).unwrap_or("").to_string(),
+                    created_at: Utc::now().timestamp(),
+                })
+            }
+            None => None,
+        };
         Ok(Self {
             base_url: base_url.to_string(),
             env_id: env_id.to_string(),
-            username: username.trim().to_string(),
+            username: effective_username,
             password: password.to_string(),
             tool_dir,
             http,
+            external_session,
         })
     }
 
@@ -191,6 +254,13 @@ impl MonitorClient {
 
     /// 登录并建立会话；默认先尝试复用缓存。
     pub fn login(&self, options: &LoginOptions) -> Result<LoginOutcome, CosmicError> {
+        if let Some(session) = &self.external_session {
+            return Ok(LoginOutcome {
+                session: session.clone(),
+                reused: true,
+                cached: false,
+            });
+        }
         if !options.force_relogin
             && let Some(outcome) = self.try_cached_session()
         {
@@ -214,6 +284,13 @@ impl MonitorClient {
 
     /// 查询当前缓存会话是否有效。
     pub fn status(&self) -> SessionStatus {
+        if let Some(session) = &self.external_session {
+            return SessionStatus {
+                cached: false,
+                expired: false,
+                valid: self.verify_session(session),
+            };
+        }
         let now = Utc::now().timestamp();
         match session::load_session(
             &self.tool_dir,
@@ -245,6 +322,9 @@ impl MonitorClient {
 
     /// 清除当前环境/账号的会话缓存；返回是否实际删除。
     pub fn logout(&self) -> Result<bool, CosmicError> {
+        if self.external_session.is_some() {
+            return Ok(false);
+        }
         session::clear_session_cache(&self.tool_dir, &self.env_id, &self.username).map_err(|err| {
             let path = session::session_cache_path(&self.tool_dir, &self.env_id, &self.username);
             CosmicError::new(
@@ -329,12 +409,14 @@ impl MonitorClient {
     }
 
     fn verify_session(&self, session: &MonitorSession) -> bool {
-        if session.csrf_token.trim().is_empty() {
+        if session.csrf_token.trim().is_empty() && self.external_session.is_none() {
             return false;
         }
         let cookie = session.cookie_header();
-        let mut headers: Vec<(&str, &str)> =
-            vec![("monitor-csrf-token", session.csrf_token.as_str())];
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if !session.csrf_token.trim().is_empty() {
+            headers.push(("monitor-csrf-token", session.csrf_token.as_str()));
+        }
         if !cookie.is_empty() {
             headers.push(("Cookie", cookie.as_str()));
         }
@@ -602,7 +684,10 @@ impl MonitorClient {
             } else {
                 ("monitor.logQuery", response)
             };
-            if matches!(response.status, 401 | 403) || is_auth_redirect(&response) {
+            if is_auth_redirect(&response) {
+                return Err(monitor_sso_redirect(endpoint, &response));
+            }
+            if matches!(response.status, 401 | 403) {
                 self.relogin_after_expired(session, login_options, relogged)?;
                 continue;
             }
@@ -644,8 +729,10 @@ impl MonitorClient {
     ) -> Result<HttpResponse, CosmicError> {
         let url = format!("{}{}", self.base_url, path);
         let cookie = session.cookie_header();
-        let mut headers: Vec<(&str, &str)> =
-            vec![("monitor-csrf-token", session.csrf_token.as_str())];
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if !session.csrf_token.trim().is_empty() {
+            headers.push(("monitor-csrf-token", session.csrf_token.as_str()));
+        }
         if !cookie.is_empty() {
             headers.push(("Cookie", cookie.as_str()));
         }
@@ -663,6 +750,14 @@ impl MonitorClient {
         login_options: &LoginOptions,
         relogged: &mut bool,
     ) -> Result<(), CosmicError> {
+        if self.external_session.is_some() {
+            return Err(CosmicError::new(
+                "MONITOR_SESSION_EXPIRED",
+                "Monitor Eye 外部会话 Cookie 已失效",
+            )
+            .with_details(json!({ "stage": "query", "reason": "external_session_expired" }))
+            .with_hint("重新从浏览器获取 Cookie，并通过 --monitor-cookie/--monitor-csrf-token 或环境变量注入。"));
+        }
         if *relogged {
             return Err(CosmicError::new(
                 "MONITOR_SESSION_EXPIRED",
@@ -814,6 +909,7 @@ fn map_fallback_error(err: CosmicError, keyword: &str) -> CosmicError {
             | "MONITOR_SESSION_EXPIRED"
             | "MONITOR_LOGIN_IN_PROGRESS"
             | "MONITOR_CONFIG_MISSING"
+            | "MONITOR_SSO_REDIRECT"
     ) {
         return err;
     }
@@ -828,6 +924,7 @@ fn map_fallback_error_with_prefix(err: CosmicError, keyword: &str, summary: &str
             | "MONITOR_SESSION_EXPIRED"
             | "MONITOR_LOGIN_IN_PROGRESS"
             | "MONITOR_CONFIG_MISSING"
+            | "MONITOR_SSO_REDIRECT"
     ) {
         return err;
     }
@@ -863,11 +960,7 @@ fn ensure_login_http_status(response: &HttpResponse, stage: &str) -> Result<(), 
         return Err(error);
     }
     if (300..400).contains(&response.status) {
-        return Err(login_failed(
-            stage,
-            &format!("登录接口被重定向（HTTP {}）", response.status),
-            json!({ "httpStatus": response.status, "reason": "redirected" }),
-        ));
+        return Err(monitor_sso_redirect(&format!("monitor.{stage}"), response));
     }
     // 4xx 允许后续按 JSON 业务错误解析；非 JSON 会在 parse_login_json 中报响应错误。
     Ok(())
@@ -940,16 +1033,52 @@ fn value_as_bool(value: Option<&Value>) -> bool {
 }
 
 fn is_auth_redirect(response: &HttpResponse) -> bool {
-    if !(300..400).contains(&response.status) {
-        return false;
+    (300..400).contains(&response.status)
+}
+
+fn monitor_sso_redirect(stage: &str, response: &HttpResponse) -> CosmicError {
+    let mut details = json!({
+        "stage": stage,
+        "httpStatus": response.status,
+        "reason": "sso_redirect",
+    });
+    if let Some(location) = response.header("location") {
+        let sanitized: String = location
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(location)
+            .chars()
+            .take(200)
+            .collect();
+        let authority = location
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(location)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        details["idp_host"] = json!(host);
+        details["redirect_url"] = json!(sanitized);
+        details["location"] = json!(sanitized);
     }
-    response
-        .header("location")
-        .map(|location| {
-            let lower = location.to_ascii_lowercase();
-            lower.contains("login") || lower.contains("sso") || lower.contains("oauth")
-        })
-        .unwrap_or(false)
+    CosmicError::new(
+        "MONITOR_SSO_REDIRECT",
+        format!(
+            "Monitor Eye 请求被重定向到统一登录页（HTTP {}）：Monitor Eye 与苍穹通常共享 SSO 网关会话，需要同时提供有效的苍穹会话 Cookie 与 Monitor Eye 会话 Cookie",
+            response.status
+        ),
+    )
+    .with_details(details)
+    .with_hint(
+        "在浏览器完成 SSO 登录后，分别用 --cookie/--cookie-file/COSMIC_SESSION_COOKIE 提供苍穹会话 Cookie，用 --monitor-cookie/--monitor-csrf-token 或环境变量 COSMIC_MONITOR_COOKIE / COSMIC_MONITOR_CSRF_TOKEN 提供 Monitor Eye 会话。",
+    )
 }
 
 fn login_failed(stage: &str, reason: &str, details: Value) -> CosmicError {

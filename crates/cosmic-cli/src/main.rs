@@ -56,6 +56,7 @@ fn dispatch(cli: &Cli, runtime: Runtime) -> Result<RunOutput, CosmicError> {
         Command::Sql(cmd) => commands::sql::run(runtime, cli, cmd.action),
         Command::Lib(cmd) => commands::lib::run(runtime, cli, cmd.action),
         Command::Monitor(cmd) => commands::monitor::run(runtime, cli, cmd.action),
+        Command::Auth(cmd) => commands::auth::run(runtime, cli, cmd.action),
     }
 }
 

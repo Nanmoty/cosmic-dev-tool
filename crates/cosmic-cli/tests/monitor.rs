@@ -1157,3 +1157,192 @@ fn monitor_env_add_secret_conflict_is_exit_2() {
         Value::String("INVALID_ARGUMENT".into())
     );
 }
+
+#[test]
+fn monitor_external_cookie_skips_verify_and_login() {
+    let server = MockServer::start(|_history, request| {
+        if request.path_ends_with("/logQuery") {
+            assert_eq!(request.header("monitor-csrf-token"), Some("csrf-ext"));
+            assert!(
+                request
+                    .cookies()
+                    .get("MONITOR_SESSION")
+                    .is_some_and(|value| value == "secret-monitor-cookie")
+            );
+            return MockResponse::json(
+                202,
+                json!({
+                    "code": 0,
+                    "data": [{ "level": "INFO", "message": "hello from external session" }]
+                }),
+            );
+        }
+        MockResponse::json(404, json!({ "code": 404 }))
+    });
+    let home = TempDir::new().expect("temp home");
+    write_home(
+        home.path(),
+        &format!(
+            r#"[{{
+              "id": "demo_uat",
+              "name": "SSO Monitor",
+              "domain": "{}",
+              "tenantid": "demo-ierp",
+              "accountId": "acct"
+            }}]"#,
+            server.domain()
+        ),
+    );
+
+    let assert = cosmic(home.path())
+        .args([
+            "monitor",
+            "query",
+            "--trace-id",
+            "bf94dffc1e3146ce",
+            "--monitor-cookie",
+            "MONITOR_SESSION=secret-monitor-cookie; SESSIONID=another;",
+            "--monitor-csrf-token",
+            "csrf-ext",
+        ])
+        .assert()
+        .code(0);
+    let json = stdout_json(&assert);
+    assert_eq!(json["success"], Value::Bool(true), "{json}");
+    assert_eq!(json["data"]["sessionReused"], Value::Bool(true));
+    assert_eq!(json["data"]["recordCount"], 1);
+    assert_eq!(server.request_count("/verifyCode"), 0);
+    assert_eq!(server.request_count("/login"), 0);
+    assert_eq!(server.request_count("/user/info"), 0);
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("secret-monitor-cookie"));
+}
+
+#[test]
+fn monitor_query_302_returns_monitor_sso_redirect() {
+    let server = MockServer::start(|_history, _request| {
+        MockResponse::json_with_headers(
+            302,
+            json!({}),
+            vec![(
+                "Location",
+                "https://idp.example.com/oauth/authorize?client_id=monitor&state=secret-state",
+            )],
+        )
+    });
+    let home = TempDir::new().expect("temp home");
+    write_home(
+        home.path(),
+        &format!(
+            r#"[{{
+              "id": "demo_uat",
+              "name": "SSO Monitor",
+              "domain": "{}",
+              "tenantid": "demo-ierp",
+              "accountId": "acct"
+            }}]"#,
+            server.domain()
+        ),
+    );
+
+    let assert = cosmic(home.path())
+        .args([
+            "monitor",
+            "query",
+            "--trace-id",
+            "bf94dffc1e3146ce",
+            "--monitor-cookie",
+            "MONITOR_SESSION=secret-monitor-cookie",
+        ])
+        .assert()
+        .code(3);
+    let json = stdout_json(&assert);
+    assert_eq!(json["success"], Value::Bool(false));
+    assert_eq!(json["error"]["code"], "MONITOR_SSO_REDIRECT");
+    assert_eq!(json["error"]["details"]["idp_host"], "idp.example.com");
+    assert_eq!(json["error"]["details"]["stage"], "monitor.logQuery");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("苍穹")
+    );
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--monitor-cookie")
+    );
+    assert_eq!(server.request_count("/logQuery"), 1);
+    assert_eq!(server.request_count("/verifyCode"), 0);
+    assert_eq!(server.request_count("/login"), 0);
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("secret-monitor-cookie"));
+    assert!(!stdout.contains("secret-state"));
+}
+
+#[test]
+fn monitor_login_302_returns_monitor_sso_redirect() {
+    let server = MockServer::start(|_history, _request| {
+        MockResponse::json_with_headers(
+            302,
+            json!({}),
+            vec![(
+                "Location",
+                "https://idp.example.com/oauth2/authorize?client_id=monitor",
+            )],
+        )
+    });
+    let home = monitor_home(&server);
+
+    let assert = cosmic(home.path())
+        .args(["monitor", "login"])
+        .assert()
+        .code(3);
+    let json = stdout_json(&assert);
+    assert_eq!(json["error"]["code"], "MONITOR_SSO_REDIRECT");
+    assert_eq!(json["error"]["details"]["idp_host"], "idp.example.com");
+    assert_eq!(json["error"]["details"]["stage"], "monitor.verifyCode");
+    assert_eq!(server.request_count("/login"), 0);
+}
+
+#[test]
+fn monitor_external_cookie_401_returns_session_expired() {
+    let server = MockServer::start(|_history, _request| {
+        MockResponse::json(401, json!({ "code": 401, "message": "session expired" }))
+    });
+    let home = TempDir::new().expect("temp home");
+    write_home(
+        home.path(),
+        &format!(
+            r#"[{{
+              "id": "demo_uat",
+              "name": "SSO Monitor",
+              "domain": "{}",
+              "tenantid": "demo-ierp",
+              "accountId": "acct"
+            }}]"#,
+            server.domain()
+        ),
+    );
+
+    let assert = cosmic(home.path())
+        .args([
+            "monitor",
+            "query",
+            "--trace-id",
+            "bf94dffc1e3146ce",
+            "--monitor-cookie",
+            "MONITOR_SESSION=secret-monitor-cookie",
+        ])
+        .assert()
+        .code(3);
+    let json = stdout_json(&assert);
+    assert_eq!(json["error"]["code"], "MONITOR_SESSION_EXPIRED");
+    assert_eq!(json["error"]["details"]["stage"], "query");
+    assert_eq!(server.request_count("/verifyCode"), 0);
+    assert_eq!(server.request_count("/login"), 0);
+    assert!(
+        !String::from_utf8_lossy(&assert.get_output().stdout).contains("secret-monitor-cookie")
+    );
+}

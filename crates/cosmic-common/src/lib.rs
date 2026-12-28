@@ -8,8 +8,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(unused_must_use)]
 
+mod aes_gcm;
 pub mod auth;
+pub mod browser;
 pub mod config;
+pub mod cookie;
+pub mod credentials;
 pub mod error;
 pub mod fsutil;
 pub mod http;

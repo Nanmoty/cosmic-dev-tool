@@ -207,7 +207,11 @@ fn remote_client(
         .with_details(json!({ "env": ctx.env_id }))
         .with_hint("在 environments.json 或 env add --sql-api-url 中配置 SQL API 路径。")
     })?;
-    let auth = ctx.attach(AuthSession::new(&ctx.effective))?;
+    let auth = ctx.attach(crate::context::open_auth(
+        cli,
+        &ctx.effective,
+        &setup.runtime.tool_dir,
+    ))?;
     Ok((ctx, auth, sql_api_url))
 }
 

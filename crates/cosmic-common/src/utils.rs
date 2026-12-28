@@ -100,30 +100,46 @@ pub fn is_blank(value: &str) -> bool {
 
 /// 对密钥、Cookie、token 等敏感文本做日志脱敏。
 pub fn redact_sensitive(text: &str) -> String {
-    const KEYS: [&str; 8] = [
+    let mut out = text.to_string();
+    for key in [
+        "Set-Cookie",
+        "Authorization",
+        "monitor-csrf-token",
+        "csrf_token",
+    ] {
+        out = redact_after_key(&out, key);
+    }
+    for key in ["KERPSESSIONID", "Cookie"] {
+        out = redact_cookie_like(&out, key);
+    }
+    for key in [
         "access_token",
         "app_token",
         "appSecret",
         "app_secret",
-        "Authorization",
-        "Cookie",
-        "Set-Cookie",
+        "monitor_password",
+        "MonitorPassword",
         "password",
-    ];
-    let mut out = text.to_string();
-    for key in KEYS {
+        "passwd",
+    ] {
         out = redact_after_key(&out, key);
     }
     out
 }
 
+fn find_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let lower_hay = haystack.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    lower_hay.find(&lower_needle)
+}
+
 fn redact_after_key(text: &str, key: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(pos) = rest.find(key) {
+    while let Some(pos) = find_case_insensitive(rest, key) {
         let (before, after_key) = rest.split_at(pos + key.len());
         result.push_str(before);
-        // 跳过键与值之间的分隔符，值到 , ; } ] 或换行为止整段替换为 ***。
+        // 跳过键与值之间的分隔符，值到 , ; } ] 引号或换行为止整段替换为 ***。
         let bytes = after_key.as_bytes();
         let mut idx = 0;
         while idx < bytes.len() && matches!(bytes[idx], b'=' | b':' | b' ' | b'\t' | b'"' | b'\'') {
@@ -132,7 +148,10 @@ fn redact_after_key(text: &str, key: &str) -> String {
         let value_start = idx;
         let mut value_end = after_key.len();
         while idx < bytes.len() {
-            if matches!(bytes[idx], b',' | b';' | b'}' | b']' | b'\r' | b'\n') {
+            if matches!(
+                bytes[idx],
+                b',' | b';' | b'}' | b']' | b'"' | b'\'' | b'\r' | b'\n'
+            ) {
                 value_end = idx;
                 break;
             }
@@ -143,6 +162,81 @@ fn redact_after_key(text: &str, key: &str) -> String {
         rest = &after_key[value_end..];
     }
     result.push_str(rest);
+    result
+}
+
+/// `Cookie: a=1; b=2` 或 `KERPSESSIONIDxxx=abc` 形式：只保留名称，值替换为 `***`。
+fn redact_cookie_like(text: &str, key: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(pos) = find_case_insensitive(rest, key) else {
+            result.push_str(rest);
+            break;
+        };
+        let (before, after_key) = rest.split_at(pos + key.len());
+        let bytes = after_key.as_bytes();
+        // 只有键后紧跟 '=' 或（Cookie 键）':'/'=' 时才视为键；否则按普通文本保留。
+        if key.eq_ignore_ascii_case("Cookie") {
+            let mut idx = 0;
+            while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
+                idx += 1;
+            }
+            if idx >= bytes.len() || bytes[idx] != b':' {
+                result.push_str(before);
+                rest = after_key;
+                continue;
+            }
+            // Cookie: 头：一直遮蔽到行尾或引号/JSON 分隔符。
+            result.push_str(before);
+            let mut cursor = idx + 1;
+            while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+                cursor += 1;
+            }
+            let start = cursor;
+            let mut end = bytes.len();
+            while cursor < bytes.len() {
+                if matches!(bytes[cursor], b'\r' | b'\n' | b'"' | b'\'') {
+                    end = cursor;
+                    break;
+                }
+                cursor += 1;
+            }
+            result.push_str(&after_key[..start]);
+            result.push_str("***");
+            rest = &after_key[end..];
+        } else {
+            // KERPSESSIONIDxxx=value：保留键名（含租户后缀）与 '='，值到 ; , 空白 引号换行。
+            let mut eq_pos = None;
+            let mut scan = 0;
+            while scan < bytes.len()
+                && !matches!(
+                    bytes[scan],
+                    b';' | b',' | b' ' | b'\t' | b'"' | b'\'' | b'\r' | b'\n'
+                )
+            {
+                if bytes[scan] == b'=' {
+                    eq_pos = Some(scan);
+                    break;
+                }
+                scan += 1;
+            }
+            let Some(eq_pos) = eq_pos else {
+                result.push_str(before);
+                rest = after_key;
+                continue;
+            };
+            // 会话 Cookie 出现后按整行遮蔽，避免同行后续 Cookie 片段残留。
+            let mut end = eq_pos + 1;
+            while end < bytes.len() && !matches!(bytes[end], b'"' | b'\'' | b'\r' | b'\n') {
+                end += 1;
+            }
+            result.push_str(before);
+            result.push_str(&after_key[..eq_pos + 1]);
+            result.push_str("***");
+            rest = &after_key[end..];
+        }
+    }
     result
 }
 
@@ -224,5 +318,30 @@ mod tests {
         assert!(!redacted.contains("abc123"));
         assert!(!redacted.contains("xyz"));
         assert!(!redacted.contains("s3cr3t"));
+    }
+
+    #[test]
+    fn redaction_hides_multi_value_cookie_and_kerp_session() {
+        let text = "Cookie: KERPSESSIONIDdemo=abc123; monitor=def456; foo=bar\nKERPSESSIONIDdemo=zzz999; other=ok";
+        let redacted = redact_sensitive(text);
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("def456"));
+        assert!(!redacted.contains("bar"));
+        assert!(!redacted.contains("zzz999"));
+        assert!(
+            !redacted.contains("other=ok"),
+            "unexpected secret leak: {redacted:?}"
+        );
+        assert!(redacted.contains("KERPSESSIONIDdemo=***"));
+    }
+
+    #[test]
+    fn redaction_handles_monitor_and_json_fields() {
+        let text =
+            r#"{"monitor_password":"p@ss","monitor-csrf-token":"csrf123","access_token":"tok999"}"#;
+        let redacted = redact_sensitive(text);
+        assert!(!redacted.contains("p@ss"));
+        assert!(!redacted.contains("csrf123"));
+        assert!(!redacted.contains("tok999"));
     }
 }
